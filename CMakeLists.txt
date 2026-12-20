@@ -1,0 +1,53 @@
+cmake_minimum_required(VERSION 3.16)
+project(rk3576_edge_vision LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+option(ENABLE_RKNN   "Enable RK3576 dual-core RKNN runtime" OFF)
+option(ENABLE_MPP    "Enable RK3576 MPP hardware encoder" OFF)
+option(ENABLE_RGA    "Enable RK3576 RGA hardware preprocessing" OFF)
+option(ENABLE_FFMPEG "Enable libavformat fMP4/TS muxer" OFF)
+option(ENABLE_ALSA   "Enable ALSA USB audio capture" ON)
+
+add_library(edge_vision_core STATIC
+    src/config.cpp
+    src/dmabuf_frame.cpp
+    src/tracker.cpp
+    src/npu_worker.cpp
+    src/roi_fsm.cpp
+    src/async_recorder.cpp
+    src/audio_capture.cpp
+    src/ipc_client.cpp
+    src/pipeline.cpp
+)
+target_include_directories(edge_vision_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_options(edge_vision_core PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(edge_vision_core PUBLIC pthread rt)
+
+if(ENABLE_ALSA)
+    target_compile_definitions(edge_vision_core PUBLIC HAVE_ALSA)
+    target_link_libraries(edge_vision_core PUBLIC asound)
+endif()
+if(ENABLE_RKNN)
+    target_compile_definitions(edge_vision_core PUBLIC HAVE_RKNN)
+    target_link_libraries(edge_vision_core PUBLIC rknnrt)
+endif()
+if(ENABLE_MPP)
+    target_compile_definitions(edge_vision_core PUBLIC HAVE_RK_MPP)
+    target_link_libraries(edge_vision_core PUBLIC rockchip_mpp)
+endif()
+if(ENABLE_RGA)
+    target_compile_definitions(edge_vision_core PUBLIC HAVE_RK_RGA)
+    target_link_libraries(edge_vision_core PUBLIC rga)
+endif()
+if(ENABLE_FFMPEG)
+    target_compile_definitions(edge_vision_core PUBLIC HAVE_FFMPEG)
+    target_link_libraries(edge_vision_core PUBLIC avformat avcodec avutil)
+endif()
+
+add_executable(edge_vision src/main.cpp)
+target_link_libraries(edge_vision PRIVATE edge_vision_core)
+
+add_executable(test_edge_vision_core src/test_core.cpp)
+target_link_libraries(test_edge_vision_core PRIVATE edge_vision_core)

@@ -1,0 +1,76 @@
+#ifndef RK3576_EDGE_VISION_CONFIG_HPP_
+#define RK3576_EDGE_VISION_CONFIG_HPP_
+
+#include <cstdint>
+#include <string>
+
+namespace edge_vision {
+
+enum class VideoCodec {
+    H264 = 0,
+    H265 = 1
+};
+
+struct EdgeVisionConfig {
+    // Independent module switches for RK3576 baseline comparison
+    bool enable_npu = true;
+    bool enable_roi = true;
+    bool enable_event_bitrate = true;
+    bool enable_rtcp_adapt = true;
+    bool enable_prerecord = true;
+    bool enable_audio = true;
+
+    // Video / encoder settings
+    VideoCodec codec = VideoCodec::H264;
+    int width = 1920;
+    int height = 1080;
+    int idle_fps = 5;
+    int active_fps = 25;
+    uint32_t idle_bitrate_kbps = 800;
+    uint32_t active_bitrate_kbps = 4000;
+    uint32_t idle_gop = 50;
+    uint32_t active_gop = 25;
+    int idr_min_qp = 26;
+    int idr_max_qp = 42;
+    bool avbr_enable = false;          // Forced false on RK3576 VEPU510
+    bool intra_refresh_enable = false; // Forced false on RK3576 VEPU510
+
+    // Dynamic ROI settings
+    int roi_max_count = 8;
+    float roi_iou_merge_thresh = 0.35f;
+    int roi_qp_offset = -6;
+    int roi_predict_frames = 2;
+
+    // Event-driven FSM settings
+    int fsm_confirm_frames = 3;
+    int fsm_cooldown_sec = 10;
+
+    // Weak-network RTCP AIMD settings
+    int rtcp_damping_sec = 2;
+    float rtcp_loss_degrade_pct = 5.0f;
+    uint32_t rtcp_min_bitrate_kbps = 400;
+
+    // Power-loss safe async recorder settings
+    std::string record_dir = "./bench_logs/recordings";
+    int record_pool_files = 8;
+    int record_file_size_mb = 16;
+    int record_fdatasync_sec = 2;
+    size_t record_queue_capacity = 64;
+    int prerecord_seconds = 5;
+
+    // Isolated ALSA USB audio settings
+    std::string alsa_device = "default";
+    uint32_t audio_sample_rate = 16000;
+    uint32_t audio_channels = 1;
+    uint32_t audio_period_frames = 320;
+
+    // Shared memory IPC settings
+    std::string shm_name = "/rk3576_edge_ipc_v1";
+
+    static EdgeVisionConfig load_from_file(const std::string& path, bool* ok = nullptr);
+    void sanitize();
+};
+
+} // namespace edge_vision
+
+#endif // RK3576_EDGE_VISION_CONFIG_HPP_
