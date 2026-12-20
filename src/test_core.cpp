@@ -54,41 +54,48 @@ void test_config_switches() {
     assert(cfg.enable_rtcp_adapt && cfg.enable_prerecord && cfg.enable_audio);
     assert(!cfg.avbr_enable && !cfg.intra_refresh_enable);
     assert(cfg.roi_max_count == 8);
+    assert(cfg.v4l2_buffer_count >= 6);
+    assert(cfg.sensor_fps >= cfg.active_fps);
+    assert(cfg.record_format == RecordFormat::FMP4);
     std::printf("[PASS] config switches & RK3576 errata guardrails\n");
 }
 
 void test_dmabuf_refcount_and_no_cpu_write() {
+    // Requesting 4 must be clamped to >= 6 frames for V4L2/ISP stability
     DmaBufPool pool(4, 1920, 1080);
-    assert(pool.free_count() == 4);
+    assert(pool.capacity() == 6);
+    assert(pool.free_count() == 6);
     {
         auto f1 = pool.acquire(1, 100);
         assert(f1);
         assert(!f1->is_cpu_pixel_write_allowed());
         assert(f1->ref_count() == 1);
-        assert(pool.free_count() == 3);
+        assert(pool.free_count() == 5);
         {
             DmaBufRef f1_copy = f1;
             assert(f1->ref_count() == 2);
         }
         assert(f1->ref_count() == 1);
     }
-    assert(pool.free_count() == 4);
+    assert(pool.free_count() == 6);
     assert(pool.total_acquired() == 1 && pool.total_reclaimed() == 1);
-    std::printf("[PASS] DMA-BUF atomic refcount & read-only pixel policy\n");
+    std::printf("[PASS] DMA-BUF pool>=6, atomic refcount & read-only pixel policy\n");
 }
 
 void test_npu_mailbox_drop_old_keep_new() {
-    DmaBufPool pool(4, 640, 640);
+    DmaBufPool pool(6, 640, 640);
     LatestFrameMailbox mb;
     mb.submit_nonblocking(pool.acquire(1, 10));
     mb.submit_nonblocking(pool.acquire(2, 20));
     mb.submit_nonblocking(pool.acquire(3, 30));
     assert(mb.dropped_frames() == 2);
+    // Evicted frames 1 & 2 must ALREADY be returned to pool immediately inside lock
+    assert(pool.free_count() == 5);
     auto taken = mb.try_take();
     assert(taken && taken->seq() == 3);
     taken.reset();
-    assert(pool.free_count() == 4);
-    std::printf("[PASS] NPU single-slot drop-old/keep-new mailbox\n");
+    assert(pool.free_count() == 6);
+    std::printf("[PASS] NPU single-slot drop-old/keep-new mailbox (in-lock release)\n");
 }
 
 void test_roi_merge_cap_align_and_clear() {
@@ -180,7 +187,16 @@ void test_fsm_idr_qp_and_rtcp_damping() {
     // After 2s damping window, 20%+ loss cuts aggressively
     uint32_t b3 = rtcp.update(4000, 25.0f, 120.0f, 3100000000ULL, &preserve);
     assert(preserve && b3 < b2);
-    std::printf("[PASS] Event FSM debounce/IDR QP clamp & RTCP AIMD 2s damping\n");
+
+    // Software pre-encode decimator: 25 -> 5 FPS encodes 5 of 25 frames; force_idr bypasses
+    SoftwareFrameDecimator dec;
+    int encoded = 0;
+    for (int i = 0; i < 25; ++i) {
+        if (dec.should_encode(25, 5, false)) ++encoded;
+    }
+    assert(encoded == 5);
+    assert(dec.should_encode(25, 5, true));
+    std::printf("[PASS] Event FSM debounce/IDR QP clamp, RTCP 2s damping & SW decimator\n");
 }
 
 void test_async_recorder_pool_and_fdatasync() {
@@ -189,6 +205,7 @@ void test_async_recorder_pool_and_fdatasync() {
 
     EdgeVisionConfig cfg;
     cfg.enable_prerecord = true;
+    cfg.record_format = RecordFormat::FMP4;
     cfg.record_dir = tmp_dir;
     cfg.record_pool_files = 3;
     cfg.record_file_size_mb = 1;
@@ -211,13 +228,46 @@ void test_async_recorder_pool_and_fdatasync() {
     rec.stop();
 
     assert(rec.dir_fsync_count() >= 1);
-    assert(rec.fdatasync_count() >= 1);
+    assert(rec.init_header_sync_count() >= 1);
+    assert(rec.fdatasync_count() >= 2);
     assert(mirrored > 0);
     struct stat st {};
-    std::string seg0 = tmp_dir + "/seg_000.ts";
-    assert(stat(seg0.c_str(), &st) == 0 && st.st_size >= 1024 * 1024);
+    std::string seg0 = tmp_dir + "/seg_000.mp4";
+    assert(stat(seg0.c_str(), &st) == 0 && st.st_size == 1024 * 1024);
+    ino_t first_inode = st.st_ino;
+
+    // Validate ISO BMFF boxes walk cleanly: ftyp -> moov -> (moof+mdat)* -> free -> EOF
+    int fd = open(seg0.c_str(), O_RDONLY);
+    assert(fd >= 0);
+    uint64_t off = 0;
+    int seen_ftyp = 0, seen_moov = 0, seen_moof = 0, seen_mdat = 0, seen_free = 0;
+    while (off + 8 <= static_cast<uint64_t>(st.st_size)) {
+        uint8_t h[8];
+        assert(pread(fd, h, 8, static_cast<off_t>(off)) == 8);
+        uint32_t sz = (uint32_t(h[0]) << 24) | (uint32_t(h[1]) << 16) | (uint32_t(h[2]) << 8) | uint32_t(h[3]);
+        assert(sz >= 8 && off + sz <= static_cast<uint64_t>(st.st_size));
+        if (std::memcmp(h + 4, "ftyp", 4) == 0) seen_ftyp = 1;
+        else if (std::memcmp(h + 4, "moov", 4) == 0) seen_moov = 1;
+        else if (std::memcmp(h + 4, "moof", 4) == 0) seen_moof++;
+        else if (std::memcmp(h + 4, "mdat", 4) == 0) seen_mdat++;
+        else if (std::memcmp(h + 4, "free", 4) == 0) seen_free = 1;
+        off += sz;
+    }
+    close(fd);
+    assert(off == static_cast<uint64_t>(st.st_size));
+    assert(seen_ftyp && seen_moov && seen_moof >= 1 && seen_mdat >= 1 && seen_free);
+
+    // Re-open pool to verify NO O_TRUNC (same inode preserved)
+    {
+        AsyncRecorder rec2(cfg);
+        assert(rec2.start());
+        rec2.stop();
+        struct stat st2 {};
+        assert(stat(seg0.c_str(), &st2) == 0 && st2.st_ino == first_inode && st2.st_size == 1024 * 1024);
+    }
+
     std::filesystem::remove_all(tmp_dir);
-    std::printf("[PASS] AsyncRecorder pre-allocated pool, dir fsync, fdatasync, TS mirror\n");
+    std::printf("[PASS] AsyncRecorder fMP4 ftyp+moov sync, free tail, no O_TRUNC, dir fsync\n");
 }
 
 void test_audio_xrun_and_disconnect_degrade() {

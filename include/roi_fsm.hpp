@@ -105,6 +105,17 @@ private:
     uint64_t last_adjust_ns_ = 0;
 };
 
+// Pre-encode software frame decimator for constant full-rate ISP capture.
+// Drops frames in software instead of restarting V4L2/ISP sensor FPS.
+class SoftwareFrameDecimator {
+public:
+    bool should_encode(int sensor_fps, int target_fps, bool force_idr);
+    void reset() { acc_ = 0; }
+
+private:
+    int acc_ = 0;
+};
+
 } // namespace edge_vision
 
 #endif // RK3576_EDGE_VISION_ROI_FSM_HPP_

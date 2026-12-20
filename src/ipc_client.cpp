@@ -176,7 +176,7 @@ void IpcClient::recover_dirty_slot(bool is_control) {
 
 int IpcClient::lock_robust_timed(pthread_mutex_t* mtx, uint32_t timeout_ms, bool is_control) {
     struct timespec ts {};
-    clock_gettime(CLOCK_REALTIME, &ts);
+    clock_gettime(CLOCK_MONOTONIC, &ts);
     ts.tv_sec += static_cast<time_t>(timeout_ms / 1000);
     ts.tv_nsec += static_cast<long>((timeout_ms % 1000) * 1000000L);
     if (ts.tv_nsec >= 1000000000L) {
@@ -184,7 +184,7 @@ int IpcClient::lock_robust_timed(pthread_mutex_t* mtx, uint32_t timeout_ms, bool
         ts.tv_nsec -= 1000000000L;
     }
 
-    int rc = pthread_mutex_timedlock(mtx, &ts);
+    int rc = pthread_mutex_clocklock(mtx, CLOCK_MONOTONIC, &ts);
     if (rc == EOWNERDEAD) {
         // Check & rollback dirty slot BEFORE pthread_mutex_consistent()
         recover_dirty_slot(is_control);

@@ -33,6 +33,9 @@ void DmaBufFrame::release() {
 }
 
 DmaBufPool::DmaBufPool(size_t capacity, int width, int height, uint32_t fourcc) {
+    if (capacity < kMinBufferPoolDepth) {
+        capacity = kMinBufferPoolDepth;
+    }
     size_t nv12_bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 3 / 2;
     frames_.reserve(capacity);
     free_list_.reserve(capacity);

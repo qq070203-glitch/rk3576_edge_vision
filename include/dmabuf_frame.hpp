@@ -130,6 +130,8 @@ private:
 
 class DmaBufPool {
 public:
+    static constexpr size_t kMinBufferPoolDepth = 6;
+
     DmaBufPool(size_t capacity, int width, int height, uint32_t fourcc = 0x3231564E /* NV12 */);
     ~DmaBufPool();
 

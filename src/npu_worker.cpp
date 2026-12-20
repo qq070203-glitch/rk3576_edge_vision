@@ -16,17 +16,17 @@ uint64_t steady_us() {
 
 void LatestFrameMailbox::submit_nonblocking(DmaBufRef frame) {
     if (!frame) return;
-    DmaBufRef evicted;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (slot_) {
-            evicted = std::move(slot_);
+            // Immediately decrement refcount (-1) and return evicted DMA-BUF to
+            // pool/driver INSIDE the lock (lock order: mailbox -> pool, acyclic).
+            slot_.reset();
             dropped_frames_.fetch_add(1, std::memory_order_relaxed);
         }
         slot_ = std::move(frame);
         submitted_frames_.fetch_add(1, std::memory_order_relaxed);
     }
-    // evicted releases outside the lock
     cv_.notify_one();
 }
 

@@ -11,6 +11,11 @@ enum class VideoCodec {
     H265 = 1
 };
 
+enum class RecordFormat {
+    MPEG_TS = 0,
+    FMP4 = 1
+};
+
 struct EdgeVisionConfig {
     // Independent module switches for RK3576 baseline comparison
     bool enable_npu = true;
@@ -24,6 +29,8 @@ struct EdgeVisionConfig {
     VideoCodec codec = VideoCodec::H264;
     int width = 1920;
     int height = 1080;
+    int v4l2_buffer_count = 8; // Enforced >= 6 frames in sanitize() & DmaBufPool
+    int sensor_fps = 25;       // Constant full-rate ISP capture FPS (never changed dynamically)
     int idle_fps = 5;
     int active_fps = 25;
     uint32_t idle_bitrate_kbps = 800;
@@ -51,6 +58,7 @@ struct EdgeVisionConfig {
     uint32_t rtcp_min_bitrate_kbps = 400;
 
     // Power-loss safe async recorder settings
+    RecordFormat record_format = RecordFormat::FMP4;
     std::string record_dir = "./bench_logs/recordings";
     int record_pool_files = 8;
     int record_file_size_mb = 16;

@@ -233,4 +233,23 @@ uint32_t RtcpAimdController::update(uint32_t desired_bitrate_kbps, float loss_pc
     return std::min(desired_bitrate_kbps, current_cap_kbps_);
 }
 
+bool SoftwareFrameDecimator::should_encode(int sensor_fps, int target_fps, bool force_idr) {
+    if (sensor_fps <= 0) return true;
+    if (target_fps <= 0) target_fps = 1;
+    if (force_idr) {
+        acc_ = 0;
+        return true;
+    }
+    if (target_fps >= sensor_fps) {
+        acc_ = 0;
+        return true;
+    }
+    acc_ += target_fps;
+    if (acc_ >= sensor_fps) {
+        acc_ -= sensor_fps;
+        return true;
+    }
+    return false;
+}
+
 } // namespace edge_vision

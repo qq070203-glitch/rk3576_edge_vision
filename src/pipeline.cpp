@@ -21,7 +21,7 @@ uint64_t mono_ns() {
 
 EdgeVisionPipeline::EdgeVisionPipeline(const EdgeVisionConfig& cfg)
     : cfg_(cfg),
-      dmabuf_pool_(8, cfg.width, cfg.height),
+      dmabuf_pool_(static_cast<size_t>(cfg.v4l2_buffer_count), cfg.width, cfg.height),
       npu_worker_(cfg.enable_npu),
       roi_mgr_(cfg),
       fsm_(cfg),
@@ -89,10 +89,16 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     uint64_t last_cmd_seq = 0;
     bool self_test_active = force_self_test;
     uint64_t frame_seq = 0;
+    uint64_t encoded_seq = 0;
+    uint64_t sw_dropped_pre_enc = 0;
+    uint64_t mpp_rc_updates = 0;
+    int last_mpp_rc_fps = -1;
+    uint32_t last_mpp_rc_bitrate = 0;
     uint64_t idr_count = 0;
     uint64_t last_fps_ts = start_ns;
     uint64_t frames_since_fps = 0;
     float measured_fps = static_cast<float>(cfg_.idle_fps);
+    SoftwareFrameDecimator decimator;
 
     while (!stop_flag_.load(std::memory_order_acquire)) {
         uint64_t now_ns = mono_ns();
@@ -156,9 +162,32 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         uint32_t final_bitrate = rtcp_ctrl_.update(enc_dir.target_bitrate_kbps,
                                                    rtcp_loss, rtcp_jitter, t_pre1, &preserve_roi);
 
-        // 5. Encode (RK MPP zero-copy hook with IDR QP clamp & VEPU510 ROI clear)
+        // Dynamic MPP RC fps/bitrate update WITHOUT restarting V4L2/ISP sensor
+        if (enc_dir.target_fps != last_mpp_rc_fps || final_bitrate != last_mpp_rc_bitrate) {
+            last_mpp_rc_fps = enc_dir.target_fps;
+            last_mpp_rc_bitrate = final_bitrate;
+            ++mpp_rc_updates;
+#ifdef HAVE_RK_MPP
+            // Real board hook: mpp_ctx->mpi->control(mpp_ctx, MPP_ENC_SET_RC_CFG, &rc_cfg)
+#endif
+            ipc_.append_log(IPC_LOG_INFO, "MPP RC updated dynamically fps=" +
+                            std::to_string(last_mpp_rc_fps) + " br=" +
+                            std::to_string(last_mpp_rc_bitrate) + "kbps (sensor unchanged)");
+        }
+
+        // 5. Software pre-encode frame decimation (constant full-rate ISP capture)
+        if (!decimator.should_encode(cfg_.sensor_fps, enc_dir.target_fps, enc_dir.force_idr)) {
+            ++sw_dropped_pre_enc;
+            frame.reset(); // Return DMA-BUF immediately to pool/driver
+            std::this_thread::sleep_for(std::chrono::milliseconds(1000 / std::max(1, cfg_.sensor_fps)));
+            continue;
+        }
+
+        // Encode (RK MPP zero-copy hook with IDR QP clamp & VEPU510 ROI clear)
         uint64_t t_enc0 = mono_ns();
-        bool is_idr = enc_dir.force_idr || (frame_seq == 1) || (enc_dir.target_gop > 0 && (frame_seq % enc_dir.target_gop == 0));
+        ++encoded_seq;
+        bool is_idr = enc_dir.force_idr || (encoded_seq == 1) ||
+                      (enc_dir.target_gop > 0 && (encoded_seq % enc_dir.target_gop == 0));
         if (is_idr) {
             ++idr_count;
             if (enc_dir.force_idr) {
@@ -252,16 +281,20 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                             " br=" + std::to_string(tel.bitrate_kbps) + "kbps");
         }
 
-        int target_fps = std::max(1, enc_dir.target_fps);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1000 / target_fps));
+        // Always pace capture at constant full sensor_fps (never alter sensor HW FPS)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000 / std::max(1, cfg_.sensor_fps)));
     }
 
     ipc_.append_log(IPC_LOG_INFO, "edge_vision clean exit seq=" + std::to_string(frame_seq));
     audio_.stop();
     npu_worker_.stop();
     recorder_.stop();
-    std::printf("[edge_vision] exited cleanly after %lu frames (pool acquired=%lu reclaimed=%lu)\n",
+    std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu pool=%zu acq=%lu rec=%lu)\n",
                 static_cast<unsigned long>(frame_seq),
+                static_cast<unsigned long>(encoded_seq),
+                static_cast<unsigned long>(sw_dropped_pre_enc),
+                static_cast<unsigned long>(mpp_rc_updates),
+                dmabuf_pool_.capacity(),
                 static_cast<unsigned long>(dmabuf_pool_.total_acquired()),
                 static_cast<unsigned long>(dmabuf_pool_.total_reclaimed()));
     return 0;

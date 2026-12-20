@@ -35,8 +35,13 @@ bool parse_bool(const std::string& v, bool fallback) {
 void EdgeVisionConfig::sanitize() {
     if (width < 64) width = 64;
     if (height < 64) height = 64;
+    if (v4l2_buffer_count < 6) {
+        std::fprintf(stderr, "[config] WARN: clamping v4l2_buffer_count=%d to minimum 6\n", v4l2_buffer_count);
+        v4l2_buffer_count = 6;
+    }
     if (idle_fps < 1) idle_fps = 1;
     if (active_fps < idle_fps) active_fps = idle_fps;
+    if (sensor_fps < active_fps) sensor_fps = active_fps;
     if (idle_bitrate_kbps < 100) idle_bitrate_kbps = 100;
     if (active_bitrate_kbps < idle_bitrate_kbps) active_bitrate_kbps = idle_bitrate_kbps;
     if (idr_min_qp < 10) idr_min_qp = 10;
@@ -101,6 +106,8 @@ EdgeVisionConfig EdgeVisionConfig::load_from_file(const std::string& path, bool*
         else if (k == "codec") cfg.codec = (lower(v) == "h265" || lower(v) == "hevc") ? VideoCodec::H265 : VideoCodec::H264;
         else if (k == "width") cfg.width = std::stoi(v);
         else if (k == "height") cfg.height = std::stoi(v);
+        else if (k == "v4l2_buffer_count") cfg.v4l2_buffer_count = std::stoi(v);
+        else if (k == "sensor_fps") cfg.sensor_fps = std::stoi(v);
         else if (k == "idle_fps") cfg.idle_fps = std::stoi(v);
         else if (k == "active_fps") cfg.active_fps = std::stoi(v);
         else if (k == "idle_bitrate_kbps") cfg.idle_bitrate_kbps = static_cast<uint32_t>(std::stoul(v));
@@ -120,6 +127,7 @@ EdgeVisionConfig EdgeVisionConfig::load_from_file(const std::string& path, bool*
         else if (k == "rtcp_damping_sec") cfg.rtcp_damping_sec = std::stoi(v);
         else if (k == "rtcp_loss_degrade_pct") cfg.rtcp_loss_degrade_pct = std::stof(v);
         else if (k == "rtcp_min_bitrate_kbps") cfg.rtcp_min_bitrate_kbps = static_cast<uint32_t>(std::stoul(v));
+        else if (k == "record_format") cfg.record_format = (lower(v) == "ts" || lower(v) == "mpegts" || lower(v) == "mpeg-ts") ? RecordFormat::MPEG_TS : RecordFormat::FMP4;
         else if (k == "record_dir") cfg.record_dir = v;
         else if (k == "record_pool_files") cfg.record_pool_files = std::stoi(v);
         else if (k == "record_file_size_mb") cfg.record_file_size_mb = std::stoi(v);
