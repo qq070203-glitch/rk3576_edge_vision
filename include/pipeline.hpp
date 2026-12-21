@@ -33,7 +33,6 @@ private:
     NpuWorker npu_worker_;
     RoiManager roi_mgr_;
     EventBitrateFsm fsm_;
-    RtcpAimdController rtcp_ctrl_;
     AsyncRecorder recorder_;
     AudioCapture audio_;
     FiveNodeLatencyTracker latency_;

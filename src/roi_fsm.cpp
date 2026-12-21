@@ -154,8 +154,8 @@ EncoderDirective EventBitrateFsm::step(bool has_target, uint64_t now_mono_ns) {
                     state_ = IPC_FSM_ACTIVE;
                     last_target_ns_ = now_mono_ns;
                     consecutive_target_frames_ = 0;
-                    // Force IDR on IDLE -> ACTIVE with clamped idr_min_qp to prevent bitrate spike
-                    d.force_idr = true;
+                    // Trigger alarm pre-record & active bitrate/GOP on IDLE -> ACTIVE
+                    d.alarm_triggered = true;
                 }
             } else {
                 consecutive_target_frames_ = 0;
@@ -194,49 +194,10 @@ EncoderDirective EventBitrateFsm::step(bool has_target, uint64_t now_mono_ns) {
     return d;
 }
 
-RtcpAimdController::RtcpAimdController(const EdgeVisionConfig& cfg)
-    : enable_rtcp_adapt_(cfg.enable_rtcp_adapt),
-      damping_ns_(static_cast<uint64_t>(cfg.rtcp_damping_sec) * 1000000000ULL),
-      loss_degrade_pct_(cfg.rtcp_loss_degrade_pct),
-      min_bitrate_kbps_(cfg.rtcp_min_bitrate_kbps),
-      max_bitrate_kbps_(cfg.active_bitrate_kbps),
-      current_cap_kbps_(cfg.active_bitrate_kbps) {}
-
-uint32_t RtcpAimdController::update(uint32_t desired_bitrate_kbps, float loss_pct,
-                                    float jitter_ms, uint64_t now_mono_ns,
-                                    bool* preserve_roi_priority) {
-    if (!enable_rtcp_adapt_) {
-        if (preserve_roi_priority) *preserve_roi_priority = false;
-        return desired_bitrate_kbps;
-    }
-
-    bool congested = (loss_pct >= loss_degrade_pct_) || (jitter_ms >= 80.0f);
-    if (preserve_roi_priority) *preserve_roi_priority = congested;
-
-    bool damping_elapsed = (last_adjust_ns_ == 0) ||
-                           (now_mono_ns >= last_adjust_ns_ && (now_mono_ns - last_adjust_ns_) >= damping_ns_);
-
-    if (damping_elapsed) {
-        if (loss_pct >= 20.0f) {
-            current_cap_kbps_ = std::max(min_bitrate_kbps_, current_cap_kbps_ * 6 / 10);
-            last_adjust_ns_ = now_mono_ns;
-        } else if (congested) {
-            current_cap_kbps_ = std::max(min_bitrate_kbps_, current_cap_kbps_ * 3 / 4);
-            last_adjust_ns_ = now_mono_ns;
-        } else if (loss_pct < 1.0f) {
-            uint32_t step = std::max(100U, max_bitrate_kbps_ / 10);
-            current_cap_kbps_ = std::min(max_bitrate_kbps_, current_cap_kbps_ + step);
-            last_adjust_ns_ = now_mono_ns;
-        }
-    }
-
-    return std::min(desired_bitrate_kbps, current_cap_kbps_);
-}
-
-bool SoftwareFrameDecimator::should_encode(int sensor_fps, int target_fps, bool force_idr) {
+bool SoftwareFrameDecimator::should_encode(int sensor_fps, int target_fps, bool alarm_triggered) {
     if (sensor_fps <= 0) return true;
     if (target_fps <= 0) target_fps = 1;
-    if (force_idr) {
+    if (alarm_triggered) {
         acc_ = 0;
         return true;
     }

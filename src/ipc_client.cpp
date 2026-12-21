@@ -1,6 +1,7 @@
 #include "ipc_client.hpp"
 
 #include <cerrno>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
@@ -12,26 +13,70 @@
 namespace edge_vision {
 
 namespace {
+
+static_assert(offsetof(IpcTelemetrySlot, crc32) == 8U, "telemetry crc32 offset");
+static_assert((sizeof(IpcTelemetrySlot) - 8U) % 8U == 0U, "telemetry body 8B align");
+static_assert(offsetof(IpcControlSlot, crc32) == 8U, "control crc32 offset");
+static_assert((sizeof(IpcControlSlot) - 8U) % 8U == 0U, "control body 8B align");
+static_assert(offsetof(IpcAlarmSlot, crc32) == 8U, "alarm crc32 offset");
+static_assert((sizeof(IpcAlarmSlot) - 8U) % 8U == 0U, "alarm body 8B align");
+static_assert(offsetof(IpcLogEntry, crc32) == 8U, "log crc32 offset");
+static_assert((sizeof(IpcLogEntry) - 8U) % 8U == 0U, "log body 8B align");
+
 uint64_t mono_ns() {
     struct timespec ts {};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
 }
+
+// Relaxed 64-bit atomic word copy helpers: data-race free under C++17 & TSan,
+// strictly ordered by surrounding odd+fence_rel / fence_acq+even barriers.
+inline void shm_atomic_words_store_rlx(void* shm_dst, const void* local_src, size_t nbytes) {
+    auto* dst = static_cast<uint64_t*>(shm_dst);
+    const auto* src = static_cast<const uint8_t*>(local_src);
+    const size_t nwords = nbytes / sizeof(uint64_t);
+    for (size_t i = 0; i < nwords; ++i) {
+        uint64_t w = 0;
+        std::memcpy(&w, src + i * sizeof(uint64_t), sizeof(uint64_t));
+        __atomic_store_n(&dst[i], w, __ATOMIC_RELAXED);
+    }
+}
+
+inline void shm_atomic_words_load_rlx(void* local_dst, const void* shm_src, size_t nbytes) {
+    const auto* src = static_cast<const uint64_t*>(shm_src);
+    auto* dst = static_cast<uint8_t*>(local_dst);
+    const size_t nwords = nbytes / sizeof(uint64_t);
+    for (size_t i = 0; i < nwords; ++i) {
+        uint64_t w = __atomic_load_n(&src[i], __ATOMIC_RELAXED);
+        std::memcpy(dst + i * sizeof(uint64_t), &w, sizeof(uint64_t));
+    }
+}
+
+template <typename RingT, typename SlotT, typename PayloadT, uint32_t Cap, uint32_t (*CrcFn)(const PayloadT*)>
+void seqlock_write_slot(RingT* ring, const PayloadT& payload) {
+    // Reconnecting writers continue monotonically from existing write_seq + 1.
+    const uint64_t next_seq = ipc_atomic_load_rlx_u64(&ring->write_seq) + 1ULL;
+    const uint32_t idx = static_cast<uint32_t>((next_seq - 1ULL) & static_cast<uint64_t>(Cap - 1U));
+    SlotT* slot = &ring->slots[idx];
+
+    uint8_t local_body[sizeof(SlotT) - 8U];
+    std::memset(local_body, 0, sizeof(local_body));
+    const uint32_t crc = CrcFn(&payload);
+    std::memcpy(local_body, &crc, sizeof(crc));
+    std::memcpy(local_body + 8U, &payload, sizeof(payload));
+
+    // ARM64-safe seqlock write: odd -> fence_rel -> body -> even(rel) -> write_seq(rel).
+    ipc_atomic_store_rlx_u64(&slot->slot_seq, (next_seq << 1) - 1ULL);
+    ipc_atomic_thread_fence_rel();
+    shm_atomic_words_store_rlx(&slot->crc32, local_body, sizeof(local_body));
+    ipc_atomic_store_rel_u64(&slot->slot_seq, next_seq << 1);
+    ipc_atomic_store_rel_u64(&ring->write_seq, next_seq);
+}
+
 } // namespace
 
 IpcClient::~IpcClient() {
     close();
-}
-
-int IpcClient::init_robust_mutex(pthread_mutex_t* mtx) {
-    pthread_mutexattr_t attr;
-    int rc = pthread_mutexattr_init(&attr);
-    if (rc != 0) return rc;
-    pthread_mutexattr_setpshared(&attr, PTHREAD_PROCESS_SHARED);
-    pthread_mutexattr_setrobust(&attr, PTHREAD_MUTEX_ROBUST);
-    rc = pthread_mutex_init(mtx, &attr);
-    pthread_mutexattr_destroy(&attr);
-    return rc;
 }
 
 bool IpcClient::open(const std::string& shm_name, bool allow_create) {
@@ -92,15 +137,10 @@ bool IpcClient::open(const std::string& shm_name, bool allow_create) {
         region_->header.struct_size = static_cast<uint32_t>(sizeof(IpcShmRegion));
         region_->header.created_mono_ns = mono_ns();
         region_->header.header_crc32 = ipc_header_compute_crc(&region_->header);
-        region_->prerecord_ring.capacity = IPC_PRERECORD_CAPACITY;
-        init_robust_mutex(&region_->telemetry_mutex);
-        init_robust_mutex(&region_->control_mutex);
-        ipc_atomic_store_rel_u32(&region_->active_telemetry_idx, 0);
-        ipc_atomic_store_rel_u32(&region_->active_control_idx, 0);
-        ipc_atomic_store_rel_u32(&region_->header.initialized, 1);
+        ipc_atomic_thread_fence_rel();
+        ipc_atomic_store_rel_u32(&region_->header.initialized, 1U);
     } else {
-        // Wait briefly if creator is still initializing
-        for (int i = 0; i < 50 && ipc_atomic_load_acq_u32(&region_->header.initialized) == 0; ++i) {
+        for (int i = 0; i < 50 && ipc_atomic_load_acq_u32(&region_->header.initialized) == 0U; ++i) {
             usleep(1000);
         }
         int vrc = ipc_header_validate(&region_->header, sizeof(IpcShmRegion));
@@ -112,6 +152,7 @@ bool IpcClient::open(const std::string& shm_name, bool allow_create) {
             close();
             return false;
         }
+        // Existing valid SHM: preserve all write_seq counters so reconnect resumes at write_seq + 1.
     }
 
     return true;
@@ -128,138 +169,96 @@ void IpcClient::close() {
     }
 }
 
-void IpcClient::recover_dirty_slot(bool is_control) {
-    if (!is_control) {
-        uint32_t v0 = (ipc_atomic_load_acq_u32(&region_->telemetry_slots[0].commit_magic) == IPC_COMMIT_MAGIC_VALID) &&
-                      (region_->telemetry_slots[0].crc32 == ipc_telemetry_crc(&region_->telemetry_slots[0].payload));
-        uint32_t v1 = (ipc_atomic_load_acq_u32(&region_->telemetry_slots[1].commit_magic) == IPC_COMMIT_MAGIC_VALID) &&
-                      (region_->telemetry_slots[1].crc32 == ipc_telemetry_crc(&region_->telemetry_slots[1].payload));
-        if (!v0 && v1) {
-            region_->telemetry_slots[0].payload = region_->telemetry_slots[1].payload;
-            region_->telemetry_slots[0].crc32 = region_->telemetry_slots[1].crc32;
-            ipc_atomic_store_rel_u32(&region_->telemetry_slots[0].commit_magic, IPC_COMMIT_MAGIC_VALID);
-            ipc_atomic_store_rel_u32(&region_->active_telemetry_idx, 1);
-            ipc_atomic_fetch_add_u64(&region_->dirty_rollback_count, 1);
-        } else if (v0 && !v1) {
-            region_->telemetry_slots[1].payload = region_->telemetry_slots[0].payload;
-            region_->telemetry_slots[1].crc32 = region_->telemetry_slots[0].crc32;
-            ipc_atomic_store_rel_u32(&region_->telemetry_slots[1].commit_magic, IPC_COMMIT_MAGIC_VALID);
-            ipc_atomic_store_rel_u32(&region_->active_telemetry_idx, 0);
-            ipc_atomic_fetch_add_u64(&region_->dirty_rollback_count, 1);
-        } else if (!v0 && !v1) {
-            std::memset(&region_->telemetry_slots[0].payload, 0, sizeof(IpcTelemetryPayload));
-            std::memset(&region_->telemetry_slots[1].payload, 0, sizeof(IpcTelemetryPayload));
-            ipc_atomic_store_rel_u32(&region_->telemetry_slots[0].commit_magic, IPC_COMMIT_MAGIC_EMPTY);
-            ipc_atomic_store_rel_u32(&region_->telemetry_slots[1].commit_magic, IPC_COMMIT_MAGIC_EMPTY);
-            ipc_atomic_fetch_add_u64(&region_->dirty_rollback_count, 1);
-        }
-    } else {
-        uint32_t v0 = (ipc_atomic_load_acq_u32(&region_->control_slots[0].commit_magic) == IPC_COMMIT_MAGIC_VALID) &&
-                      (region_->control_slots[0].crc32 == ipc_control_crc(&region_->control_slots[0].payload));
-        uint32_t v1 = (ipc_atomic_load_acq_u32(&region_->control_slots[1].commit_magic) == IPC_COMMIT_MAGIC_VALID) &&
-                      (region_->control_slots[1].crc32 == ipc_control_crc(&region_->control_slots[1].payload));
-        if (!v0 && v1) {
-            region_->control_slots[0].payload = region_->control_slots[1].payload;
-            region_->control_slots[0].crc32 = region_->control_slots[1].crc32;
-            ipc_atomic_store_rel_u32(&region_->control_slots[0].commit_magic, IPC_COMMIT_MAGIC_VALID);
-            ipc_atomic_store_rel_u32(&region_->active_control_idx, 1);
-            ipc_atomic_fetch_add_u64(&region_->dirty_rollback_count, 1);
-        } else if (v0 && !v1) {
-            region_->control_slots[1].payload = region_->control_slots[0].payload;
-            region_->control_slots[1].crc32 = region_->control_slots[0].crc32;
-            ipc_atomic_store_rel_u32(&region_->control_slots[1].commit_magic, IPC_COMMIT_MAGIC_VALID);
-            ipc_atomic_store_rel_u32(&region_->active_control_idx, 0);
-            ipc_atomic_fetch_add_u64(&region_->dirty_rollback_count, 1);
-        }
-    }
-}
-
-int IpcClient::lock_robust_timed(pthread_mutex_t* mtx, uint32_t timeout_ms, bool is_control) {
-    struct timespec ts {};
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    ts.tv_sec += static_cast<time_t>(timeout_ms / 1000);
-    ts.tv_nsec += static_cast<long>((timeout_ms % 1000) * 1000000L);
-    if (ts.tv_nsec >= 1000000000L) {
-        ts.tv_sec += 1;
-        ts.tv_nsec -= 1000000000L;
-    }
-
-    int rc = pthread_mutex_clocklock(mtx, CLOCK_MONOTONIC, &ts);
-    if (rc == EOWNERDEAD) {
-        // Check & rollback dirty slot BEFORE pthread_mutex_consistent()
-        recover_dirty_slot(is_control);
-        pthread_mutex_consistent(mtx);
-        return 0;
-    }
-    if (rc == ETIMEDOUT) {
-        ipc_atomic_fetch_add_u64(&region_->mutex_timeout_count, 1);
-    }
-    return rc;
-}
-
-bool IpcClient::publish_telemetry(const IpcTelemetryPayload& payload, uint32_t timeout_ms) {
+bool IpcClient::publish_telemetry(const IpcTelemetryPayload& payload) {
     if (!region_) return false;
-    if (lock_robust_timed(&region_->telemetry_mutex, timeout_ms, false) != 0) {
-        return false;
-    }
-
-    uint32_t cur = ipc_atomic_load_acq_u32(&region_->active_telemetry_idx) & 1U;
-    uint32_t nxt = cur ^ 1U;
-    IpcTelemetrySlot* slot = &region_->telemetry_slots[nxt];
-
-    ipc_atomic_store_rel_u32(&slot->commit_magic, IPC_COMMIT_MAGIC_DIRTY);
-    slot->payload = payload;
-    slot->crc32 = ipc_telemetry_crc(&slot->payload);
-    ipc_atomic_store_rel_u32(&slot->commit_magic, IPC_COMMIT_MAGIC_VALID);
-    ipc_atomic_store_rel_u32(&region_->active_telemetry_idx, nxt);
-
-    pthread_mutex_unlock(&region_->telemetry_mutex);
+    IpcTelemetryPayload clean{};
+    clean = payload;
+    clean._pad0 = 0U;
+    seqlock_write_slot<IpcTelemetryRing, IpcTelemetrySlot, IpcTelemetryPayload,
+                       IPC_TELEMETRY_RING_CAPACITY, ipc_telemetry_crc>(
+        &region_->telemetry_ring, clean);
     return true;
 }
 
-bool IpcClient::read_control(IpcControlPayload* out) const {
-    if (!region_ || !out) return false;
-    uint32_t idx = ipc_atomic_load_acq_u32(&region_->active_control_idx) & 1U;
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        const IpcControlSlot* s = &region_->control_slots[(idx ^ static_cast<uint32_t>(attempt)) & 1U];
-        if (ipc_atomic_load_acq_u32(&s->commit_magic) != IPC_COMMIT_MAGIC_VALID) continue;
-        IpcControlPayload tmp = s->payload;
-        if (ipc_atomic_load_acq_u32(&s->commit_magic) == IPC_COMMIT_MAGIC_VALID &&
-            s->crc32 == ipc_control_crc(&tmp)) {
-            *out = tmp;
-            return true;
+bool IpcClient::publish_alarm(const IpcAlarmEvent& event) {
+    if (!region_) return false;
+    std::lock_guard<std::mutex> lk(alarm_mu_);
+    IpcAlarmEvent clean{};
+    clean = event;
+    clean._pad0 = 0U;
+    clean.prerecord_file[IPC_ALARM_FILE_MAX - 1] = '\0';
+    seqlock_write_slot<IpcAlarmRing, IpcAlarmSlot, IpcAlarmEvent,
+                       IPC_ALARM_RING_CAPACITY, ipc_alarm_crc>(
+        &region_->alarm_ring, clean);
+    return true;
+}
+
+bool IpcClient::append_log(IpcLogLevel level, const std::string& msg) {
+    if (!region_) return false;
+    // Process-local mutex preserves strict single-writer semantics for SHM log_ring.
+    std::lock_guard<std::mutex> lk(log_mu_);
+
+    const uint64_t next_seq = ipc_atomic_load_rlx_u64(&region_->log_ring.write_seq) + 1ULL;
+    const uint32_t idx = static_cast<uint32_t>(
+        (next_seq - 1ULL) & static_cast<uint64_t>(IPC_LOG_RING_CAPACITY - 1U));
+    IpcLogEntry* slot = &region_->log_ring.entries[idx];
+
+    IpcLogPayload payload{};
+    payload.timestamp_mono_ns = mono_ns();
+    payload.level = static_cast<uint32_t>(level);
+    payload.seq = static_cast<uint32_t>(next_seq);
+    std::strncpy(payload.msg, msg.c_str(), IPC_LOG_MSG_MAX - 1);
+    payload.msg[IPC_LOG_MSG_MAX - 1] = '\0';
+
+    uint8_t local_body[sizeof(IpcLogEntry) - 8U];
+    std::memset(local_body, 0, sizeof(local_body));
+    const uint32_t crc = ipc_log_payload_crc(&payload);
+    std::memcpy(local_body, &crc, sizeof(crc));
+    std::memcpy(local_body + 8U, &payload, sizeof(payload));
+
+    ipc_atomic_store_rlx_u64(&slot->slot_seq, (next_seq << 1) - 1ULL);
+    ipc_atomic_thread_fence_rel();
+    shm_atomic_words_store_rlx(&slot->crc32, local_body, sizeof(local_body));
+    ipc_atomic_store_rel_u64(&slot->slot_seq, next_seq << 1);
+    ipc_atomic_store_rel_u64(&region_->log_ring.write_seq, next_seq);
+    return true;
+}
+
+int IpcClient::read_control(IpcControlPayload* out) const {
+    if (!region_ || !out) return -EINVAL;
+    const uint64_t wseq = ipc_atomic_load_acq_u64(&region_->control_ring.write_seq);
+    if (wseq == 0ULL) return -ENOENT;
+
+    const uint32_t idx = static_cast<uint32_t>(
+        (wseq - 1ULL) & static_cast<uint64_t>(IPC_CONTROL_RING_CAPACITY - 1U));
+    const IpcControlSlot* slot = &region_->control_ring.slots[idx];
+    uint8_t local_body[sizeof(IpcControlSlot) - 8U];
+    IpcControlPayload local_payload{};
+
+    for (uint32_t attempt = 0; attempt < kMaxReadRetries; ++attempt) {
+        const uint64_t s1 = ipc_atomic_load_acq_u64(&slot->slot_seq);
+        if (s1 == 0ULL || (s1 & 1ULL) != 0ULL) {
+            continue;
         }
+        shm_atomic_words_load_rlx(local_body, &slot->crc32, sizeof(local_body));
+        ipc_atomic_thread_fence_acq();
+        const uint64_t s2 = ipc_atomic_load_rlx_u64(&slot->slot_seq);
+        if (s2 != s1) {
+            continue;
+        }
+        uint32_t stored_crc = 0U;
+        std::memcpy(&stored_crc, local_body, sizeof(stored_crc));
+        std::memcpy(&local_payload, local_body + 8U, sizeof(local_payload));
+        if (stored_crc != ipc_control_crc(&local_payload)) {
+            ipc_atomic_fetch_add_u64(&region_->crc_mismatch_count, 1ULL);
+            continue;
+        }
+        *out = local_payload;
+        return 0;
     }
-    return false;
-}
 
-void IpcClient::append_log(IpcLogLevel level, const std::string& msg) {
-    if (!region_) return;
-    uint64_t seq = ipc_atomic_fetch_add_u64(&region_->log_ring.write_seq, 1);
-    IpcLogEntry* e = &region_->log_ring.entries[seq % IPC_LOG_RING_CAPACITY];
-    ipc_atomic_store_rel_u32(&e->commit_magic, IPC_COMMIT_MAGIC_DIRTY);
-    e->timestamp_mono_ns = mono_ns();
-    e->level = static_cast<uint32_t>(level);
-    e->seq = static_cast<uint32_t>(seq);
-    std::memset(e->msg, 0, IPC_LOG_MSG_MAX);
-    std::strncpy(e->msg, msg.c_str(), IPC_LOG_MSG_MAX - 1);
-    e->crc32 = ipc_log_entry_crc(e);
-    ipc_atomic_store_rel_u32(&e->commit_magic, IPC_COMMIT_MAGIC_VALID);
-}
-
-void IpcClient::push_prerecord_bytes(const uint8_t* data, size_t len) {
-    if (!region_ || !data || len == 0) return;
-    IpcPrerecordRing* ring = &region_->prerecord_ring;
-    uint32_t cap = ring->capacity;
-    if (cap == 0 || cap > IPC_PRERECORD_CAPACITY) return;
-
-    uint64_t pos = ipc_atomic_fetch_add_u64(&ring->write_seq, len);
-    for (size_t i = 0; i < len; ++i) {
-        ring->data[(pos + i) % cap] = data[i];
-    }
-    uint64_t total = pos + len;
-    uint32_t valid = total > cap ? cap : static_cast<uint32_t>(total);
-    ipc_atomic_store_rel_u32(&ring->valid_bytes, valid);
+    ipc_atomic_fetch_add_u64(&region_->dirty_read_drop_count, 1ULL);
+    return -EAGAIN;
 }
 
 } // namespace edge_vision

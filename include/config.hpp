@@ -21,7 +21,6 @@ struct EdgeVisionConfig {
     bool enable_npu = true;
     bool enable_roi = true;
     bool enable_event_bitrate = true;
-    bool enable_rtcp_adapt = true;
     bool enable_prerecord = true;
     bool enable_audio = true;
 
@@ -51,11 +50,6 @@ struct EdgeVisionConfig {
     // Event-driven FSM settings
     int fsm_confirm_frames = 3;
     int fsm_cooldown_sec = 10;
-
-    // Weak-network RTCP AIMD settings
-    int rtcp_damping_sec = 2;
-    float rtcp_loss_degrade_pct = 5.0f;
-    uint32_t rtcp_min_bitrate_kbps = 400;
 
     // Power-loss safe async recorder settings
     RecordFormat record_format = RecordFormat::FMP4;

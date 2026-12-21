@@ -51,7 +51,7 @@ void test_config_switches() {
     auto cfg = EdgeVisionConfig::load_from_file("config/edge_vision.conf", &ok);
     assert(ok);
     assert(cfg.enable_npu && cfg.enable_roi && cfg.enable_event_bitrate);
-    assert(cfg.enable_rtcp_adapt && cfg.enable_prerecord && cfg.enable_audio);
+    assert(cfg.enable_prerecord && cfg.enable_audio);
     assert(!cfg.avbr_enable && !cfg.intra_refresh_enable);
     assert(cfg.roi_max_count == 8);
     assert(cfg.v4l2_buffer_count >= 6);
@@ -151,7 +151,7 @@ void test_roi_merge_cap_align_and_clear() {
     std::printf("[PASS] ROI IoU merge, Top-8 cap, H.264/16 & H.265/64 align, VEPU510 clear\n");
 }
 
-void test_fsm_idr_qp_and_rtcp_damping() {
+void test_fsm_event_bitrate_and_decimator() {
     EdgeVisionConfig cfg;
     cfg.enable_event_bitrate = true;
     cfg.fsm_confirm_frames = 3;
@@ -161,11 +161,11 @@ void test_fsm_idr_qp_and_rtcp_damping() {
     EventBitrateFsm fsm(cfg);
 
     auto d1 = fsm.step(true, 1000000000ULL);
-    assert(d1.state == IPC_FSM_IDLE && !d1.force_idr);
+    assert(d1.state == IPC_FSM_IDLE && !d1.alarm_triggered);
     auto d2 = fsm.step(true, 1040000000ULL);
-    assert(d2.state == IPC_FSM_IDLE && !d2.force_idr);
+    assert(d2.state == IPC_FSM_IDLE && !d2.alarm_triggered);
     auto d3 = fsm.step(true, 1080000000ULL);
-    assert(d3.state == IPC_FSM_ACTIVE && d3.force_idr && d3.idr_min_qp == 28);
+    assert(d3.state == IPC_FSM_ACTIVE && d3.alarm_triggered && d3.idr_min_qp == 28);
 
     // Cooldown transition
     auto d4 = fsm.step(false, 1120000000ULL);
@@ -173,22 +173,7 @@ void test_fsm_idr_qp_and_rtcp_damping() {
     auto d5 = fsm.step(false, 3500000000ULL);
     assert(d5.state == IPC_FSM_IDLE);
 
-    // RTCP AIMD 2s damping + ROI priority flag
-    cfg.enable_rtcp_adapt = true;
-    cfg.rtcp_damping_sec = 2;
-    cfg.active_bitrate_kbps = 4000;
-    RtcpAimdController rtcp(cfg);
-    bool preserve = false;
-    uint32_t b1 = rtcp.update(4000, 12.0f, 95.0f, 1000000000ULL, &preserve);
-    assert(preserve && b1 == 3000);
-    // Within 2s damping window, cap must not drop again
-    uint32_t b2 = rtcp.update(4000, 25.0f, 120.0f, 2000000000ULL, &preserve);
-    assert(preserve && b2 == 3000);
-    // After 2s damping window, 20%+ loss cuts aggressively
-    uint32_t b3 = rtcp.update(4000, 25.0f, 120.0f, 3100000000ULL, &preserve);
-    assert(preserve && b3 < b2);
-
-    // Software pre-encode decimator: 25 -> 5 FPS encodes 5 of 25 frames; force_idr bypasses
+    // Software pre-encode decimator: 25 -> 5 FPS encodes 5 of 25 frames; alarm_triggered bypasses
     SoftwareFrameDecimator dec;
     int encoded = 0;
     for (int i = 0; i < 25; ++i) {
@@ -196,7 +181,7 @@ void test_fsm_idr_qp_and_rtcp_damping() {
     }
     assert(encoded == 5);
     assert(dec.should_encode(25, 5, true));
-    std::printf("[PASS] Event FSM debounce/IDR QP clamp, RTCP 2s damping & SW decimator\n");
+    std::printf("[PASS] Event FSM debounce/alarm trigger & SW decimator\n");
 }
 
 void test_async_recorder_pool_and_fdatasync() {
@@ -319,15 +304,175 @@ void test_ipc_abi_mismatch_rejected() {
 
 } // namespace
 
+void test_ipc_v2_lockfree_rings_and_reconnect() {
+    std::string shm = "/rk3576_v2_test_" + std::to_string(getpid());
+    shm_unlink(shm.c_str());
+
+    IpcClient c;
+    assert(c.open(shm, true));
+    auto* reg = c.raw_region();
+    assert(reg != nullptr);
+    assert(reg->header.abi_version == IPC_SHM_ABI_VERSION);
+
+    // Empty control ring -> -ENOENT
+    IpcControlPayload ctrl{};
+    assert(c.read_control(&ctrl) == -ENOENT);
+
+    // Telemetry + Alarm + Log round-trip
+    IpcTelemetryPayload tel{};
+    tel.seq = 1;
+    tel.process_start_mono_ns = 1000ULL;
+    tel.pipeline_ready = 1U;
+    tel.fps = 25.0f;
+    tel.stream_fps = 24.5f;
+    tel.av_sync_offset_ms = 8.5f;
+    tel.audio_udp_jitter_ms = 3.1f;
+    tel.audio_udp_loss_pct = 0.2f;
+    assert(c.publish_telemetry(tel));
+    assert(ipc_atomic_load_acq_u64(&reg->telemetry_ring.write_seq) == 1ULL);
+
+    IpcAlarmEvent ev{};
+    ev.event_id = 42;
+    ev.event_type = IPC_ALARM_ROI_INTRUSION;
+    ev.record_state = IPC_ALARM_REC_WRITING;
+    std::strncpy(ev.prerecord_file, "seg_000.mp4", sizeof(ev.prerecord_file) - 1);
+    assert(c.publish_alarm(ev));
+    assert(ipc_atomic_load_acq_u64(&reg->alarm_ring.write_seq) == 1ULL);
+    assert(c.append_log(IPC_LOG_INFO, "abi v2 log entry"));
+    assert(ipc_atomic_load_acq_u64(&reg->log_ring.write_seq) == 1ULL);
+
+    // Simulate daemon writing a valid control slot
+    IpcControlPayload daemon_ctrl{};
+    daemon_ctrl.command_seq = 9;
+    daemon_ctrl.command_code = IPC_CMD_SELF_TEST_START;
+    daemon_ctrl.ota_trial_window_sec = IPC_OTA_TRIAL_WINDOW_SEC;
+    auto& cs = reg->control_ring.slots[0];
+    uint8_t cbody[sizeof(IpcControlSlot) - 8U]{};
+    uint32_t ccrc = ipc_control_crc(&daemon_ctrl);
+    std::memcpy(cbody, &ccrc, sizeof(ccrc));
+    std::memcpy(cbody + 8U, &daemon_ctrl, sizeof(daemon_ctrl));
+    ipc_atomic_store_rlx_u64(&cs.slot_seq, 1ULL);
+    ipc_atomic_thread_fence_rel();
+    for (size_t i = 0; i < sizeof(cbody) / 8U; ++i) {
+        uint64_t w = 0;
+        std::memcpy(&w, cbody + i * 8U, 8U);
+        __atomic_store_n(reinterpret_cast<uint64_t*>(&cs.crc32) + i, w, __ATOMIC_RELAXED);
+    }
+    ipc_atomic_store_rel_u64(&cs.slot_seq, 2ULL);
+    ipc_atomic_store_rel_u64(&reg->control_ring.write_seq, 1ULL);
+    assert(c.read_control(&ctrl) == 0);
+    assert(ctrl.command_seq == 9 && ctrl.ota_trial_window_sec == 30U);
+
+    // Bounded retries on odd slot_seq -> -EAGAIN
+    ipc_atomic_store_rel_u64(&cs.slot_seq, 1ULL);
+    assert(c.read_control(&ctrl) == -EAGAIN);
+    assert(ipc_atomic_load_acq_u64(&reg->dirty_read_drop_count) == 1ULL);
+
+    // Bounded retries on corrupted CRC -> -EAGAIN
+    ipc_atomic_store_rel_u64(&cs.slot_seq, 2ULL);
+    cs.crc32 ^= 0xDEADBEEFU;
+    assert(c.read_control(&ctrl) == -EAGAIN);
+    assert(ipc_atomic_load_acq_u64(&reg->crc_mismatch_count) == IpcClient::kMaxReadRetries);
+    assert(ipc_atomic_load_acq_u64(&reg->dirty_read_drop_count) == 2ULL);
+
+    // Reconnect must resume at write_seq + 1
+    c.close();
+    assert(c.open(shm, true));
+    assert(ipc_atomic_load_acq_u64(&c.raw_region()->telemetry_ring.write_seq) == 1ULL);
+    tel.seq = 2;
+    assert(c.publish_telemetry(tel));
+    assert(ipc_atomic_load_acq_u64(&c.raw_region()->telemetry_ring.write_seq) == 2ULL);
+    c.close();
+    shm_unlink(shm.c_str());
+    std::printf("[PASS] IPC v2.0 lock-free rings, bounded control retries & reconnect seq\n");
+}
+
+void test_ipc_multithread_log_and_spmc_stress() {
+    std::string shm = "/rk3576_mt_test_" + std::to_string(getpid());
+    shm_unlink(shm.c_str());
+
+    IpcClient c;
+    assert(c.open(shm, true));
+    auto* reg = c.raw_region();
+
+    // 3 threads concurrently appending logs via process-local log_mu_
+    std::vector<std::thread> loggers;
+    for (int t = 0; t < 3; ++t) {
+        loggers.emplace_back([&c, t]() {
+            for (int i = 0; i < 300; ++i) {
+                assert(c.append_log(IPC_LOG_INFO, "t=" + std::to_string(t) + " i=" + std::to_string(i)));
+            }
+        });
+    }
+    for (auto& th : loggers) th.join();
+    assert(ipc_atomic_load_acq_u64(&reg->log_ring.write_seq) == 900ULL);
+
+    // 1 telemetry writer x 10k frames racing with 2 concurrent readers
+    std::atomic<bool> done{false};
+    std::atomic<uint64_t> reader_ok{0};
+    auto reader_fn = [&]() {
+        uint64_t local_ok = 0;
+        while (!done.load(std::memory_order_acquire)) {
+            const uint64_t wseq = ipc_atomic_load_acq_u64(&reg->telemetry_ring.write_seq);
+            if (wseq == 0ULL) continue;
+            const uint32_t idx = static_cast<uint32_t>((wseq - 1ULL) & (IPC_TELEMETRY_RING_CAPACITY - 1U));
+            const IpcTelemetrySlot* slot = &reg->telemetry_ring.slots[idx];
+            const uint64_t s1 = ipc_atomic_load_acq_u64(&slot->slot_seq);
+            if (s1 == 0ULL || (s1 & 1ULL) != 0ULL) continue;
+            uint8_t body[sizeof(IpcTelemetrySlot) - 8U];
+            const auto* src = reinterpret_cast<const uint64_t*>(&slot->crc32);
+            for (size_t i = 0; i < sizeof(body) / 8U; ++i) {
+                uint64_t w = __atomic_load_n(&src[i], __ATOMIC_RELAXED);
+                std::memcpy(body + i * 8U, &w, 8U);
+            }
+            ipc_atomic_thread_fence_acq();
+            const uint64_t s2 = ipc_atomic_load_rlx_u64(&slot->slot_seq);
+            if (s2 != s1) continue;
+            uint32_t stored_crc = 0;
+            IpcTelemetryPayload tmp{};
+            std::memcpy(&stored_crc, body, sizeof(stored_crc));
+            std::memcpy(&tmp, body + 8U, sizeof(tmp));
+            if (stored_crc == ipc_telemetry_crc(&tmp)) {
+                assert(tmp.idr_count == tmp.seq * 3ULL);
+                assert(tmp.pipeline_ready == 1U);
+                ++local_ok;
+            }
+        }
+        reader_ok.fetch_add(local_ok, std::memory_order_relaxed);
+    };
+
+    std::thread r1(reader_fn), r2(reader_fn);
+    for (uint64_t s = 1; s <= 10000ULL; ++s) {
+        IpcTelemetryPayload p{};
+        p.seq = s;
+        p.idr_count = s * 3ULL;
+        p.pipeline_ready = 1U;
+        p.fps = 25.0f;
+        p.stream_fps = 25.0f;
+        assert(c.publish_telemetry(p));
+    }
+    done.store(true, std::memory_order_release);
+    r1.join();
+    r2.join();
+    assert(reader_ok.load() > 0ULL);
+
+    c.close();
+    shm_unlink(shm.c_str());
+    std::printf("[PASS] IPC multithread log serialization & SPMC stress (ok_reads=%lu)\n",
+                static_cast<unsigned long>(reader_ok.load()));
+}
+
 int main() {
     test_config_switches();
     test_dmabuf_refcount_and_no_cpu_write();
     test_npu_mailbox_drop_old_keep_new();
     test_roi_merge_cap_align_and_clear();
-    test_fsm_idr_qp_and_rtcp_damping();
+    test_fsm_event_bitrate_and_decimator();
     test_async_recorder_pool_and_fdatasync();
     test_audio_xrun_and_disconnect_degrade();
     test_ipc_abi_mismatch_rejected();
+    test_ipc_v2_lockfree_rings_and_reconnect();
+    test_ipc_multithread_log_and_spmc_stress();
     std::printf("ALL Project 1 core unit tests PASSED.\n");
     return 0;
 }

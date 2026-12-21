@@ -54,7 +54,7 @@ struct EncoderDirective {
     int target_fps = 5;
     uint32_t target_bitrate_kbps = 800;
     uint32_t target_gop = 50;
-    bool force_idr = false;
+    bool alarm_triggered = false;
     int idr_min_qp = 26;
     int idr_max_qp = 42;
 };
@@ -84,32 +84,11 @@ private:
     uint64_t last_target_ns_ = 0;
 };
 
-class RtcpAimdController {
-public:
-    explicit RtcpAimdController(const EdgeVisionConfig& cfg);
-
-    // Returns adjusted bitrate while honoring damping interval and preserving ROI.
-    uint32_t update(uint32_t desired_bitrate_kbps, float loss_pct,
-                    float jitter_ms, uint64_t now_mono_ns,
-                    bool* preserve_roi_priority = nullptr);
-
-    uint32_t current_cap_kbps() const { return current_cap_kbps_; }
-
-private:
-    bool enable_rtcp_adapt_;
-    uint64_t damping_ns_;
-    float loss_degrade_pct_;
-    uint32_t min_bitrate_kbps_;
-    uint32_t max_bitrate_kbps_;
-    uint32_t current_cap_kbps_;
-    uint64_t last_adjust_ns_ = 0;
-};
-
 // Pre-encode software frame decimator for constant full-rate ISP capture.
 // Drops frames in software instead of restarting V4L2/ISP sensor FPS.
 class SoftwareFrameDecimator {
 public:
-    bool should_encode(int sensor_fps, int target_fps, bool force_idr);
+    bool should_encode(int sensor_fps, int target_fps, bool alarm_triggered);
     void reset() { acc_ = 0; }
 
 private:

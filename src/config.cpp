@@ -54,8 +54,6 @@ void EdgeVisionConfig::sanitize() {
     if (roi_predict_frames > 5) roi_predict_frames = 5;
     if (fsm_confirm_frames < 1) fsm_confirm_frames = 1;
     if (fsm_cooldown_sec < 1) fsm_cooldown_sec = 1;
-    if (rtcp_damping_sec < 1) rtcp_damping_sec = 1;
-    if (rtcp_min_bitrate_kbps < 100) rtcp_min_bitrate_kbps = 100;
     if (record_pool_files < 2) record_pool_files = 2;
     if (record_file_size_mb < 1) record_file_size_mb = 1;
     if (record_fdatasync_sec < 1) record_fdatasync_sec = 1;
@@ -100,7 +98,6 @@ EdgeVisionConfig EdgeVisionConfig::load_from_file(const std::string& path, bool*
         if (k == "enable_npu") cfg.enable_npu = parse_bool(v, cfg.enable_npu);
         else if (k == "enable_roi") cfg.enable_roi = parse_bool(v, cfg.enable_roi);
         else if (k == "enable_event_bitrate") cfg.enable_event_bitrate = parse_bool(v, cfg.enable_event_bitrate);
-        else if (k == "enable_rtcp_adapt") cfg.enable_rtcp_adapt = parse_bool(v, cfg.enable_rtcp_adapt);
         else if (k == "enable_prerecord") cfg.enable_prerecord = parse_bool(v, cfg.enable_prerecord);
         else if (k == "enable_audio") cfg.enable_audio = parse_bool(v, cfg.enable_audio);
         else if (k == "codec") cfg.codec = (lower(v) == "h265" || lower(v) == "hevc") ? VideoCodec::H265 : VideoCodec::H264;
@@ -124,9 +121,6 @@ EdgeVisionConfig EdgeVisionConfig::load_from_file(const std::string& path, bool*
         else if (k == "roi_predict_frames") cfg.roi_predict_frames = std::stoi(v);
         else if (k == "fsm_confirm_frames") cfg.fsm_confirm_frames = std::stoi(v);
         else if (k == "fsm_cooldown_sec") cfg.fsm_cooldown_sec = std::stoi(v);
-        else if (k == "rtcp_damping_sec") cfg.rtcp_damping_sec = std::stoi(v);
-        else if (k == "rtcp_loss_degrade_pct") cfg.rtcp_loss_degrade_pct = std::stof(v);
-        else if (k == "rtcp_min_bitrate_kbps") cfg.rtcp_min_bitrate_kbps = static_cast<uint32_t>(std::stoul(v));
         else if (k == "record_format") cfg.record_format = (lower(v) == "ts" || lower(v) == "mpegts" || lower(v) == "mpeg-ts") ? RecordFormat::MPEG_TS : RecordFormat::FMP4;
         else if (k == "record_dir") cfg.record_dir = v;
         else if (k == "record_pool_files") cfg.record_pool_files = std::stoi(v);
