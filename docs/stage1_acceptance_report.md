@@ -46,6 +46,7 @@
   - 申报参数：`1920×1080`、`30 FPS`、`4000 kbps CBR`、`GOP 30`。
   - H.264 5s 实测（`02_h264_h265_ffprobe.log`）：`147 cap / 146 enc`，`mpp_ok=146 / mpp_idr=5 / mpp_err=0`，`ffprobe` 识别 `codec_name=h264, 1920x1080`，`SPS=4 / PPS=4 / IDR=5 / SLICE=141`。
   - H.265 5s 实测（`02_h264_h265_ffprobe.log`）：`147 cap / 146 enc`，`mpp_ok=146 / mpp_idr=5 / mpp_err=0`，`ffprobe` 识别 `codec_name=hevc, 1920x1080`，`VPS=4 / SPS=4 / PPS=4 / IDR=5 / TRAIL=141`。
+  - **注（`IDR=5` 而参数集 `=4` 的原因）**：`MppEncoder::init()` 初始化时先调用了一次 `MPP_ENC_GET_HDR_SYNC` 拉取首帧头缓存至 `codec_header_`，裸流 `--dump-stream` 仅落盘后续 `encode_dmabuf` 输出（未重复写入 `codec_header_`），因此首帧 IDR 未重复计入、第 2–5 个周期 IDR 均完整携带内联参数集，故 H.264/H.265 均表现为 `IDR=5`、参数集 `=4`。
 - [x] **时间戳单调性与帧率偏差**：
   - 30 分钟实测 `pts_reg=0`（0 次回退），`max_pts_gap_ms=33`（无停滞）。
   - 180 条 10s 采样 `cap_fps` / `str_fps`：`min=29.20, avg=30.03, max=30.60`，相对 30.0 FPS 偏差 `-2.67% ~ +2.00%`，全部在 ±5% 内（`05_soak_30min.csv`）。
@@ -83,8 +84,8 @@
 | 崩溃 / 重启 / 黑匣子 / 脏读 | — | `0` | `0` | `PID 恒定 1894`，`Restarts=0` | ✅ 零异常 |
 | 定时 LAN RTSP 拉流抽检 | — | — | — | 7/7 全部 `OK`（0/5/10/15/20/25/30 min） | ✅ 全程可拉流 |
 
-- **零拷贝相对 `memcpy` 收益**（`04_zerocopy_vs_memcpy_cpu.log`）：
-  - 在同一块 RK3576 上实测 1920×1080 NV12 @ 30 FPS 双跳 CPU `memcpy`（`186.6 MB/s`），仅拷贝动作就消耗 **`13.88%` 单核 CPU**；采用全链路 DMA-BUF 零拷贝后，整条包含采集+RGA+MPP+ZLM+SHM 的完整业务进程仅占 `27.31%` 单核 CPU，直接省掉约一半等效 CPU 拷贝开销并把 `VmRSS` 压在 `13 MB` 级。
+- **零拷贝与 `memcpy` CPU 基线对比**（`04_zerocopy_vs_memcpy_cpu.log`）：
+  - 在同一块 RK3576 上单独运行 1920×1080 NV12 @ 30 FPS 双跳 CPU `memcpy`（`186.6 MB/s`）微基准，仅内存拷贝本身就占 **`13.88%` 单核 CPU**；本零拷贝流水线包含采集+RGA+MPP+ZLM+SHM 全链路共占 `27.31%` 单核 CPU、`VmRSS` 稳定在 `13 MB` 级（同一条流水线开/关零拷贝的严格 A/B 对照留待收尾量化报告补充）。
 - **日志 WARN/ERROR 逐条解释**（`05_soak_30min_daemon.log`）：
   - 30 分钟内业务/V4L2/RGA/MPP/SHM **零 WARN / 零 ERROR**；
   - 仅有 7 条 ZLMediaKit `W ... RtspSession.cpp:62 onError | RTSP播放器断开: connection reset by peer`（L29–L35），精确对应每 5 分钟一次的 `ffmpeg -frames:v 5` 自动化拉流抽检取满 5 帧后主动关闭 TCP 连接，属预期行为。
