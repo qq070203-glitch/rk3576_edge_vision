@@ -70,6 +70,12 @@ struct EdgeVisionConfig {
     // Shared memory IPC settings
     std::string shm_name = "/rk3576_edge_ipc_v1";
 
+    // Embedded ZLMediaKit RTSP streaming settings
+    bool enable_rtsp = true;
+    uint16_t rtsp_port = 8554;
+    std::string rtsp_app = "live";
+    std::string rtsp_stream = "cam0";
+
     // Optional debug/verification elementary stream dump path (--dump-stream)
     std::string dump_stream_path;
 

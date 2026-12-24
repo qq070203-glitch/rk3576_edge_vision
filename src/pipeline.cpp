@@ -36,6 +36,7 @@ EdgeVisionPipeline::~EdgeVisionPipeline() {
     audio_.stop();
     npu_worker_.stop();
     recorder_.stop();
+    zlm_streamer_.stop();
     mpp_encoder_.close();
     v4l2_capture_.stop();
     ipc_.close();
@@ -136,6 +137,21 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         ipc_.append_log(IPC_LOG_INFO, "RK RGA HW preprocess active");
     }
 
+    use_zlm_ = false;
+    if (cfg_.enable_rtsp && use_mpp_) {
+        std::string zlm_err;
+        if (zlm_streamer_.start(cfg_.rtsp_port, cfg_.rtsp_app, cfg_.rtsp_stream,
+                                cfg_.codec, cfg_.width, cfg_.height,
+                                static_cast<float>(cfg_.active_fps), cfg_.active_bitrate_kbps,
+                                &zlm_err)) {
+            use_zlm_ = true;
+            ipc_.append_log(IPC_LOG_INFO, "ZLMediaKit RTSP active: " + zlm_streamer_.rtsp_url());
+        } else {
+            std::fprintf(stderr, "[pipeline] WARN: ZLMediaKit RTSP unavailable (%s)\n",
+                         zlm_err.c_str());
+        }
+    }
+
     FILE* dump_fp = nullptr;
     if (!cfg_.dump_stream_path.empty()) {
         dump_fp = std::fopen(cfg_.dump_stream_path.c_str(), "wb");
@@ -165,6 +181,7 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     uint64_t alarm_event_id = 0;
     uint64_t last_fps_ts = start_ns;
     uint64_t frames_since_fps = 0;
+    uint64_t stream_frames_since_fps = 0;
     float measured_fps = static_cast<float>(cfg_.idle_fps);
     float measured_stream_fps = 0.0f; // Updated when ZLMediaKit push hook reports output frames
     SoftwareFrameDecimator decimator;
@@ -329,8 +346,12 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         uint64_t t_enc1 = mono_ns();
         latency_.encode.record(static_cast<uint32_t>((t_enc1 - t_enc0) / 1000));
 
-        // 6. ZLMediaKit RTSP push hook (TODO: link real ZLMediaKit on RK3576 board)
+        // 6. ZLMediaKit RTSP push (feeds real MPP Annex-B NALUs into libmk_api)
         uint64_t t_str0 = mono_ns();
+        bool stream_pushed = false;
+        if (use_zlm_ && !pkt.data.empty()) {
+            stream_pushed = zlm_streamer_.push_annexb(pkt.data.data(), pkt.data.size(), pkt.pts_mono_ns);
+        }
         (void)overlay;
         uint64_t t_str1 = mono_ns();
         latency_.stream.record(static_cast<uint32_t>((t_str1 - t_str0) / 1000));
@@ -340,12 +361,15 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         frame.reset();
 
         ++frames_since_fps;
+        if (stream_pushed || !use_zlm_) {
+            ++stream_frames_since_fps;
+        }
         if (t_str1 - last_fps_ts >= 500000000ULL) {
             double sec = static_cast<double>(t_str1 - last_fps_ts) / 1e9;
             measured_fps = static_cast<float>(static_cast<double>(frames_since_fps) / sec);
-            // Host stub mirrors encoded cadence until ZLMediaKit push callback is wired.
-            measured_stream_fps = measured_fps;
+            measured_stream_fps = static_cast<float>(static_cast<double>(stream_frames_since_fps) / sec);
             frames_since_fps = 0;
+            stream_frames_since_fps = 0;
             last_fps_ts = t_str1;
         }
 
@@ -423,12 +447,14 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         std::fclose(dump_fp);
         dump_fp = nullptr;
     }
+    ZlmStreamerStats zst = zlm_streamer_.stats();
+    zlm_streamer_.stop();
     MppEncoderStats mst = mpp_encoder_.stats();
     mpp_encoder_.close();
     if (use_v4l2_) {
         V4L2CaptureStats vst = v4l2_capture_.stats();
         v4l2_capture_.stop();
-        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu v4l2_bufs=%u dqbuf=%lu qbuf=%lu qerr=%lu inflight=%u mpp=%s mpp_ok=%lu mpp_idr=%lu mpp_kb=%lu mpp_err=%lu rga_ok=%lu rga_err=%lu)\n",
+        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu v4l2_bufs=%u dqbuf=%lu qbuf=%lu qerr=%lu inflight=%u mpp=%s mpp_ok=%lu mpp_idr=%lu mpp_kb=%lu mpp_err=%lu rga_ok=%lu rga_err=%lu zlm_port=%u zlm_frm=%lu zlm_nalu=%lu)\n",
                     static_cast<unsigned long>(frame_seq),
                     static_cast<unsigned long>(encoded_seq),
                     static_cast<unsigned long>(sw_dropped_pre_enc),
@@ -444,7 +470,10 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                     static_cast<unsigned long>(mst.bytes_out / 1024ULL),
                     static_cast<unsigned long>(mst.encode_errors),
                     static_cast<unsigned long>(rga_ok_frames),
-                    static_cast<unsigned long>(rga_err_frames));
+                    static_cast<unsigned long>(rga_err_frames),
+                    zst.bound_port,
+                    static_cast<unsigned long>(zst.frames_pushed),
+                    static_cast<unsigned long>(zst.nalus_pushed));
     } else {
         std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu pool=%zu acq=%lu rec=%lu)\n",
                     static_cast<unsigned long>(frame_seq),

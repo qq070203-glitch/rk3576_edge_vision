@@ -8,6 +8,7 @@ option(ENABLE_RKNN   "Enable RK3576 dual-core RKNN runtime" OFF)
 option(ENABLE_MPP    "Enable RK3576 MPP hardware encoder" OFF)
 option(ENABLE_RGA    "Enable RK3576 RGA hardware preprocessing" OFF)
 option(ENABLE_FFMPEG "Enable libavformat fMP4/TS muxer" OFF)
+option(ENABLE_ZLM    "Enable ZLMediaKit RTSP C SDK (libmk_api)" OFF)
 option(ENABLE_ALSA   "Enable ALSA USB audio capture" ON)
 
 add_library(edge_vision_core STATIC
@@ -16,6 +17,7 @@ add_library(edge_vision_core STATIC
     src/v4l2_capture.cpp
     src/mpp_encoder.cpp
     src/rga_preprocess.cpp
+    src/zlm_streamer.cpp
     src/tracker.cpp
     src/npu_worker.cpp
     src/roi_fsm.cpp
@@ -49,6 +51,12 @@ endif()
 if(ENABLE_FFMPEG)
     target_compile_definitions(edge_vision_core PUBLIC HAVE_FFMPEG)
     target_link_libraries(edge_vision_core PUBLIC avformat avcodec avutil)
+endif()
+if(ENABLE_ZLM)
+    target_compile_definitions(edge_vision_core PUBLIC HAVE_ZLM)
+    target_include_directories(edge_vision_core PUBLIC /usr/local/include)
+    target_link_directories(edge_vision_core PUBLIC /usr/local/lib)
+    target_link_libraries(edge_vision_core PUBLIC mk_api)
 endif()
 
 add_executable(edge_vision src/main.cpp)

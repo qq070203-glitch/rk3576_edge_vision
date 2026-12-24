@@ -134,6 +134,10 @@ EdgeVisionConfig EdgeVisionConfig::load_from_file(const std::string& path, bool*
         else if (k == "audio_channels") cfg.audio_channels = static_cast<uint32_t>(std::stoul(v));
         else if (k == "audio_period_frames") cfg.audio_period_frames = static_cast<uint32_t>(std::stoul(v));
         else if (k == "shm_name") cfg.shm_name = v;
+        else if (k == "enable_rtsp") cfg.enable_rtsp = parse_bool(v, cfg.enable_rtsp);
+        else if (k == "rtsp_port") cfg.rtsp_port = static_cast<uint16_t>(std::stoul(v));
+        else if (k == "rtsp_app") cfg.rtsp_app = v;
+        else if (k == "rtsp_stream") cfg.rtsp_stream = v;
     }
 
     cfg.sanitize();

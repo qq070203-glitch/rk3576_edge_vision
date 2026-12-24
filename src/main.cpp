@@ -21,6 +21,7 @@ int main(int argc, char** argv) {
     std::string video_dev_override;
     std::string codec_override;
     std::string dump_stream_path;
+    int rtsp_port_override = -1;
     int duration_sec = 0;
     bool self_test = false;
 
@@ -36,6 +37,8 @@ int main(int argc, char** argv) {
             codec_override = argv[++i];
         } else if (arg == "--dump-stream" && i + 1 < argc) {
             dump_stream_path = argv[++i];
+        } else if (arg == "--rtsp-port" && i + 1 < argc) {
+            rtsp_port_override = std::atoi(argv[++i]);
         } else if (arg == "--duration" && i + 1 < argc) {
             duration_sec = std::atoi(argv[++i]);
         } else if (arg == "--self-test") {
@@ -65,6 +68,12 @@ int main(int argc, char** argv) {
     }
     if (!dump_stream_path.empty()) {
         cfg.dump_stream_path = dump_stream_path;
+    }
+    if (rtsp_port_override == 0) {
+        cfg.enable_rtsp = false;
+    } else if (rtsp_port_override > 0 && rtsp_port_override <= 65535) {
+        cfg.enable_rtsp = true;
+        cfg.rtsp_port = static_cast<uint16_t>(rtsp_port_override);
     }
 
     edge_vision::EdgeVisionPipeline pipeline(cfg);

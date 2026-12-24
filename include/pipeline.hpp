@@ -12,6 +12,7 @@
 #include "rga_preprocess.hpp"
 #include "roi_fsm.hpp"
 #include "v4l2_capture.hpp"
+#include "zlm_streamer.hpp"
 
 #include <atomic>
 #include <string>
@@ -38,6 +39,8 @@ private:
     bool use_mpp_ = false;
     RgaPreprocessor rga_;
     bool rga_ok_ = false;
+    ZlmStreamer zlm_streamer_;
+    bool use_zlm_ = false;
     IpcClient ipc_;
     NpuWorker npu_worker_;
     RoiManager roi_mgr_;
