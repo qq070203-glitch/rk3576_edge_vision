@@ -81,6 +81,30 @@ void EdgeVisionConfig::sanitize() {
     if (audio_sample_rate < 8000) audio_sample_rate = 8000;
     if (audio_channels < 1) audio_channels = 1;
     if (audio_period_frames < 64) audio_period_frames = 64;
+    if (audio_buffer_frames < audio_period_frames * 2U) {
+        audio_buffer_frames = audio_period_frames * 4U;
+    }
+    if (audio_reconnect_interval_ms < 20) audio_reconnect_interval_ms = 20;
+    if (audio_reconnect_interval_ms > 10000) audio_reconnect_interval_ms = 10000;
+    av_sync_max_comp_ppm = std::clamp(av_sync_max_comp_ppm, 100.0f, 5000.0f);
+    av_sync_deadband_ms = std::clamp(av_sync_deadband_ms, 0.0f, 20.0f);
+    if (audio_jb_min_depth_frames < 1U) audio_jb_min_depth_frames = 1U;
+    if (audio_jb_max_depth_frames < audio_jb_min_depth_frames) {
+        audio_jb_max_depth_frames = audio_jb_min_depth_frames;
+    }
+    if (audio_jb_initial_depth_frames < audio_jb_min_depth_frames) {
+        audio_jb_initial_depth_frames = audio_jb_min_depth_frames;
+    }
+    if (audio_jb_initial_depth_frames > audio_jb_max_depth_frames) {
+        audio_jb_initial_depth_frames = audio_jb_max_depth_frames;
+    }
+    if (audio_jb_reorder_window_frames < audio_jb_max_depth_frames + 2U) {
+        audio_jb_reorder_window_frames = audio_jb_max_depth_frames + 2U;
+    }
+    if (audio_jb_max_plc_frames > 10U) audio_jb_max_plc_frames = 10U;
+    if (audio_jb_fade_samples > audio_period_frames) {
+        audio_jb_fade_samples = audio_period_frames;
+    }
 
     // RK3576 VEPU510 hardware errata guardrails
     if (avbr_enable) {
@@ -162,9 +186,22 @@ EdgeVisionConfig EdgeVisionConfig::load_from_file(const std::string& path, bool*
         else if (k == "prerecord_seconds") cfg.prerecord_seconds = std::stoi(v);
         else if (k == "postrecord_seconds") cfg.postrecord_seconds = std::stoi(v);
         else if (k == "alsa_device") cfg.alsa_device = v;
+        else if (k == "alsa_device_name") cfg.alsa_device_name = v;
         else if (k == "audio_sample_rate") cfg.audio_sample_rate = static_cast<uint32_t>(std::stoul(v));
         else if (k == "audio_channels") cfg.audio_channels = static_cast<uint32_t>(std::stoul(v));
         else if (k == "audio_period_frames") cfg.audio_period_frames = static_cast<uint32_t>(std::stoul(v));
+        else if (k == "audio_buffer_frames") cfg.audio_buffer_frames = static_cast<uint32_t>(std::stoul(v));
+        else if (k == "audio_reconnect_interval_ms") cfg.audio_reconnect_interval_ms = static_cast<uint32_t>(std::stoul(v));
+        else if (k == "av_sync_enable_compensation") cfg.av_sync_enable_compensation = parse_bool(v, cfg.av_sync_enable_compensation);
+        else if (k == "av_sync_max_comp_ppm") cfg.av_sync_max_comp_ppm = std::stof(v);
+        else if (k == "av_sync_deadband_ms") cfg.av_sync_deadband_ms = std::stof(v);
+        else if (k == "audio_jb_min_depth_frames") cfg.audio_jb_min_depth_frames = static_cast<size_t>(std::stoul(v));
+        else if (k == "audio_jb_initial_depth_frames") cfg.audio_jb_initial_depth_frames = static_cast<size_t>(std::stoul(v));
+        else if (k == "audio_jb_max_depth_frames") cfg.audio_jb_max_depth_frames = static_cast<size_t>(std::stoul(v));
+        else if (k == "audio_jb_reorder_window_frames") cfg.audio_jb_reorder_window_frames = static_cast<size_t>(std::stoul(v));
+        else if (k == "audio_jb_enable_plc") cfg.audio_jb_enable_plc = parse_bool(v, cfg.audio_jb_enable_plc);
+        else if (k == "audio_jb_max_plc_frames") cfg.audio_jb_max_plc_frames = static_cast<uint32_t>(std::stoul(v));
+        else if (k == "audio_jb_fade_samples") cfg.audio_jb_fade_samples = static_cast<uint32_t>(std::stoul(v));
         else if (k == "shm_name") cfg.shm_name = v;
         else if (k == "enable_rtsp") cfg.enable_rtsp = parse_bool(v, cfg.enable_rtsp);
         else if (k == "rtsp_port") cfg.rtsp_port = static_cast<uint16_t>(std::stoul(v));

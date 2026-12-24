@@ -41,9 +41,46 @@ EdgeVisionPipeline::EdgeVisionPipeline(const EdgeVisionConfig& cfg)
       roi_ctrl_(std::make_unique<RoiController>(cfg)),
       fsm_(cfg),
       recorder_(cfg, nullptr), // In-process async disk pre-record (no SHM prerecord_ring)
+      av_sync_(AvSyncConfig{
+          cfg.audio_sample_rate,
+          cfg.audio_channels,
+          cfg.av_sync_enable_compensation,
+          static_cast<double>(cfg.av_sync_max_comp_ppm),
+          static_cast<double>(cfg.av_sync_deadband_ms),
+          200.0,
+          250U,
+          50U
+      }),
+      audio_jb_(AudioJitterConfig{
+          cfg.audio_sample_rate,
+          cfg.audio_channels,
+          cfg.audio_period_frames,
+          cfg.audio_jb_min_depth_frames,
+          cfg.audio_jb_initial_depth_frames,
+          cfg.audio_jb_max_depth_frames,
+          cfg.audio_jb_reorder_window_frames,
+          cfg.audio_jb_enable_plc,
+          1U,
+          cfg.audio_jb_max_plc_frames,
+          cfg.audio_jb_fade_samples,
+          3.0,
+          1U,
+          100U,
+          3000
+      }),
       audio_(cfg, nullptr, [this](const AudioFrame& af) {
           audio_frames_seen_.fetch_add(1, std::memory_order_relaxed);
-          (void)af;
+          const size_t in_frames = af.pcm.size() / std::max<uint32_t>(1U, af.channels);
+          av_sync_.process_audio(af.pcm.data(), in_frames, af.pts_mono_ns, af.is_silence, &audio_sync_out_);
+          if (!audio_sync_out_.pcm.empty()) {
+              EncodedPacket apkt;
+              apkt.pts_mono_ns = audio_sync_out_.pts_mono_ns;
+              apkt.is_idr = false;
+              apkt.is_audio = true;
+              const auto* raw_bytes = reinterpret_cast<const uint8_t*>(audio_sync_out_.pcm.data());
+              apkt.data.assign(raw_bytes, raw_bytes + audio_sync_out_.pcm.size() * sizeof(int16_t));
+              recorder_.enqueue_nonblocking(std::move(apkt));
+          }
       }) {}
 
 EdgeVisionPipeline::~EdgeVisionPipeline() {
@@ -187,6 +224,22 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                          cfg_.dump_stream_path.c_str());
         }
     }
+    FILE* av_csv_fp = nullptr;
+    if (!cfg_.av_sync_csv_path.empty()) {
+        av_csv_fp = std::fopen(cfg_.av_sync_csv_path.c_str(), "w");
+        if (av_csv_fp) {
+            std::fprintf(av_csv_fp,
+                         "elapsed_s,audio_mode,drift_ppm,drift_ms_per_min,resample_ratio,"
+                         "av_sync_offset_ms,max_abs_offset_ms,audio_pts_reg,video_pts_reg,"
+                         "rec_v_frm,rec_a_frm,rec_a_pkt,rec_splice_jump_ms,"
+                         "audio_udp_jitter_ms,audio_udp_loss_pct,vm_rss_kb,open_fds\n");
+            std::fflush(av_csv_fp);
+        } else {
+            std::fprintf(stderr, "[pipeline] WARN: failed to open av_sync CSV %s\n",
+                         cfg_.av_sync_csv_path.c_str());
+        }
+    }
+    uint64_t last_csv_ts = 0;
     std::vector<uint8_t> rga_rgb_buf;
     uint64_t rga_ok_frames = 0;
     uint64_t rga_err_frames = 0;
@@ -424,7 +477,9 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                       (enc_dir.target_gop > 0 && (encoded_seq % enc_dir.target_gop == 0));
 
         EncodedPacket pkt;
-        pkt.pts_mono_ns = frame->pts_mono_ns() > 0 ? frame->pts_mono_ns() : t_enc0;
+        const uint64_t raw_video_pts_ns = frame->pts_mono_ns() > 0 ? frame->pts_mono_ns() : t_enc0;
+        double av_offset_ms = 0.0;
+        pkt.pts_mono_ns = av_sync_.align_video_pts(raw_video_pts_ns, &av_offset_ms);
         pkt.is_audio = false;
 
         // Dynamic ROI evaluation (mapping, clipping, deadband/interval throttling, stale/empty clear)
@@ -454,50 +509,50 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
 
         if (is_idr) {
             ++idr_count;
-            if (enc_dir.alarm_triggered) {
-                alarm_active_state = true;
-                ipc_.append_log(IPC_LOG_INFO, "FSM IDLE->ACTIVE alarm triggered (min_qp=" +
-                                std::to_string(enc_dir.idr_min_qp) + ")");
+        }
+        if (enc_dir.alarm_triggered) {
+            alarm_active_state = true;
+            ipc_.append_log(IPC_LOG_INFO, "FSM IDLE->ACTIVE alarm triggered (min_qp=" +
+                            std::to_string(enc_dir.idr_min_qp) + ")");
 
-                IpcAlarmEvent ev{};
-                ev.event_id = ++alarm_event_id;
-                ev.trigger_mono_ns = t_enc0;
-                ev.event_type = IPC_ALARM_ROI_INTRUSION;
-                ev.record_state = cfg_.enable_prerecord ? IPC_ALARM_REC_WRITING : IPC_ALARM_REC_DROPPED;
-                AlarmTriggerEvent hook_ev{};
-                hook_ev.event_id = ev.event_id;
-                hook_ev.trigger_mono_ns = t_enc0;
-                hook_ev.frame_seq = frame->seq();
-                hook_ev.active = true;
-                if (!tracks.empty()) {
-                    const auto& primary = tracks.front();
-                    ev.track_id = static_cast<uint32_t>(primary.track_id);
-                    ev.class_id = static_cast<uint32_t>(primary.class_id);
-                    ev.confidence = primary.score;
-                    ev.roi_box[0] = static_cast<int32_t>(primary.x);
-                    ev.roi_box[1] = static_cast<int32_t>(primary.y);
-                    ev.roi_box[2] = static_cast<int32_t>(primary.w);
-                    ev.roi_box[3] = static_cast<int32_t>(primary.h);
-                    hook_ev.track_id = primary.track_id;
-                    hook_ev.class_id = primary.class_id;
-                    hook_ev.score = primary.score;
-                    hook_ev.bbox[0] = static_cast<int>(primary.x);
-                    hook_ev.bbox[1] = static_cast<int>(primary.y);
-                    hook_ev.bbox[2] = static_cast<int>(primary.w);
-                    hook_ev.bbox[3] = static_cast<int>(primary.h);
-                }
-                // Step 2.3: AlarmTriggerEvent drives IDR-aligned pre-record + FFmpeg mux + dual fsync.
-                recorder_.on_alarm_trigger(hook_ev.event_id, hook_ev.trigger_mono_ns);
-                if (alarm_event_cb_) {
-                    alarm_event_cb_(hook_ev);
-                }
-                const char* ext = (cfg_.record_format == RecordFormat::MPEG_TS) ? "ts" : "mp4";
-                std::snprintf(ev.prerecord_file, sizeof(ev.prerecord_file),
-                              "alarm_%04lu_%03u.%s",
-                              static_cast<unsigned long>(ev.event_id),
-                              recorder_.active_segment_idx(), ext);
-                ipc_.publish_alarm(ev);
+            IpcAlarmEvent ev{};
+            ev.event_id = ++alarm_event_id;
+            ev.trigger_mono_ns = t_enc0;
+            ev.event_type = IPC_ALARM_ROI_INTRUSION;
+            ev.record_state = cfg_.enable_prerecord ? IPC_ALARM_REC_WRITING : IPC_ALARM_REC_DROPPED;
+            AlarmTriggerEvent hook_ev{};
+            hook_ev.event_id = ev.event_id;
+            hook_ev.trigger_mono_ns = t_enc0;
+            hook_ev.frame_seq = frame->seq();
+            hook_ev.active = true;
+            if (!tracks.empty()) {
+                const auto& primary = tracks.front();
+                ev.track_id = static_cast<uint32_t>(primary.track_id);
+                ev.class_id = static_cast<uint32_t>(primary.class_id);
+                ev.confidence = primary.score;
+                ev.roi_box[0] = static_cast<int32_t>(primary.x);
+                ev.roi_box[1] = static_cast<int32_t>(primary.y);
+                ev.roi_box[2] = static_cast<int32_t>(primary.w);
+                ev.roi_box[3] = static_cast<int32_t>(primary.h);
+                hook_ev.track_id = primary.track_id;
+                hook_ev.class_id = primary.class_id;
+                hook_ev.score = primary.score;
+                hook_ev.bbox[0] = static_cast<int>(primary.x);
+                hook_ev.bbox[1] = static_cast<int>(primary.y);
+                hook_ev.bbox[2] = static_cast<int>(primary.w);
+                hook_ev.bbox[3] = static_cast<int>(primary.h);
             }
+            // Step 2.3/4.2: AlarmTriggerEvent drives IDR-aligned pre-record + FFmpeg dual-track mux + dual fsync.
+            recorder_.on_alarm_trigger(hook_ev.event_id, hook_ev.trigger_mono_ns);
+            if (alarm_event_cb_) {
+                alarm_event_cb_(hook_ev);
+            }
+            const char* ext = (cfg_.record_format == RecordFormat::MPEG_TS) ? "ts" : "mp4";
+            std::snprintf(ev.prerecord_file, sizeof(ev.prerecord_file),
+                          "alarm_%04lu_%03u.%s",
+                          static_cast<unsigned long>(ev.event_id),
+                          recorder_.active_segment_idx(), ext);
+            ipc_.publish_alarm(ev);
         }
         if (dump_fp && !pkt.data.empty()) {
             std::fwrite(pkt.data.data(), 1, pkt.data.size(), dump_fp);
@@ -578,10 +633,11 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
 
         tel.audio_mode = static_cast<uint32_t>(audio_.mode());
         tel.audio_xrun_count = audio_.xrun_count();
-        // TODO (Stage 4): wire real ALSA Clock Drift A/V sync & standalone UDP Jitter Buffer stats.
-        tel.av_sync_offset_ms = 0.0f;
-        tel.audio_udp_jitter_ms = 0.0f;
-        tel.audio_udp_loss_pct = 0.0f;
+        tel.av_sync_offset_ms = static_cast<float>(av_offset_ms);
+        // Step 4.3: stays 0.0f when standalone UDP Jitter Buffer is inactive (local-only mode).
+        const AudioJitterStats jb_st = audio_jb_.stats();
+        tel.audio_udp_jitter_ms = jb_st.active ? jb_st.audio_udp_jitter_ms : 0.0f;
+        tel.audio_udp_loss_pct = jb_st.active ? jb_st.audio_udp_loss_pct : 0.0f;
 
         read_proc_stats(&tel.vm_rss_kb, &tel.open_fds, &tel.soc_temp_c);
         tel.self_test_active = self_test_active ? 1U : 0U;
@@ -589,13 +645,46 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
 
         ipc_.publish_telemetry(tel);
 
+        if (av_csv_fp && (last_csv_ts == 0 || (t_str1 - last_csv_ts) >= 1000000000ULL)) {
+            last_csv_ts = t_str1;
+            const AvSyncStats avst_csv = av_sync_.stats();
+            const RecorderStats rec_csv = recorder_.stats();
+            const double elapsed_s = static_cast<double>(t_str1 - start_ns) / 1e9;
+            std::fprintf(av_csv_fp,
+                         "%.2f,%u,%.2f,%.4f,%.8f,%.3f,%.3f,%lu,%lu,%lu,%lu,%lu,%.3f,%.3f,%.3f,%u,%u\n",
+                         elapsed_s,
+                         tel.audio_mode,
+                         avst_csv.drift_ppm,
+                         avst_csv.drift_ms_per_min,
+                         avst_csv.resample_ratio,
+                         avst_csv.av_sync_offset_ms,
+                         avst_csv.max_abs_offset_ms,
+                         static_cast<unsigned long>(avst_csv.audio_pts_regressions),
+                         static_cast<unsigned long>(avst_csv.video_pts_regressions),
+                         static_cast<unsigned long>(rec_csv.video_frames_written),
+                         static_cast<unsigned long>(rec_csv.audio_frames_written),
+                         static_cast<unsigned long>(rec_csv.audio_packets_muxed),
+                         rec_csv.max_splice_jump_ms,
+                         tel.audio_udp_jitter_ms,
+                         tel.audio_udp_loss_pct,
+                         tel.vm_rss_kb,
+                         tel.open_fds);
+            std::fflush(av_csv_fp);
+        }
+
         if (frame_seq % 25 == 0) {
+            AudioStats ast_hb = audio_.stats();
+            AvSyncStats avst_hb = av_sync_.stats();
             ipc_.append_log(IPC_LOG_INFO, "hb seq=" + std::to_string(frame_seq) +
                             " tracks=" + std::to_string(rst.tracker_active_tracks) +
                             " roi=" + std::to_string(tel.roi_count) +
                             " roi_upd=" + std::to_string(rst.roi_updates_total) +
                             " roi_thr=" + std::to_string(rst.roi_throttled_total) +
-                            " br=" + std::to_string(tel.bitrate_kbps) + "kbps");
+                            " br=" + std::to_string(tel.bitrate_kbps) + "kbps" +
+                            " audio_mode=" + std::to_string(static_cast<int>(ast_hb.mode)) +
+                            " av_off=" + std::to_string(static_cast<int>(std::llround(avst_hb.av_sync_offset_ms))) + "ms" +
+                            " drift=" + std::to_string(static_cast<int>(std::llround(avst_hb.drift_ppm))) + "ppm" +
+                            " xrun=" + std::to_string(ast_hb.xrun_cnt));
         }
 
         // In mock mode, pace capture at constant full sensor_fps; real V4L2 DQBUF is HW-paced.
@@ -614,7 +703,10 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         std::lock_guard<std::mutex> lk(cap_mb.mtx);
         cap_mb.slot.reset();
     }
+    AudioStats ast = audio_.stats();
     audio_.stop();
+    const AvSyncStats avst = av_sync_.stats();
+    const AudioJitterStats jbst = audio_jb_.stats();
     NpuStats nst = npu_worker_.stats();
     npu_worker_.stop();
     recorder_.stop();
@@ -623,6 +715,11 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         std::fflush(dump_fp);
         std::fclose(dump_fp);
         dump_fp = nullptr;
+    }
+    if (av_csv_fp) {
+        std::fflush(av_csv_fp);
+        std::fclose(av_csv_fp);
+        av_csv_fp = nullptr;
     }
     ZlmStreamerStats zst = zlm_streamer_.stats();
     zlm_streamer_.stop();
@@ -633,7 +730,7 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     if (use_v4l2_) {
         V4L2CaptureStats vst = v4l2_capture_.stats();
         v4l2_capture_.stop();
-        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (bp_drop=%lu sw_drop=%lu pts_reg=%lu max_pts_gap_ms=%lu mpp_rc_upd=%lu v4l2_bufs=%u dqbuf=%lu qbuf=%lu qerr=%lu inflight=%u mpp=%s mpp_ok=%lu mpp_idr=%lu mpp_kb=%lu mpp_err=%lu rga_ok=%lu rga_err=%lu rga_zc=%d zlm_port=%u zlm_frm=%lu zlm_nalu=%lu rknn_hw=%d rknn_cores=%u rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu rknn_err=%lu rknn_c0=%lu rknn_c1=%lu tracker_active_tracks=%u roi_updates_total=%lu roi_throttled_total=%lu roi_apply_err_cnt=%lu rec_ffmpeg=%d rec_files=%lu rec_drop=%lu rec_fsync_file=%lu rec_fsync_dir=%lu rec_fsync_err=%lu rec_mux_err=%lu rec_write_ms=%u)\n",
+        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (bp_drop=%lu sw_drop=%lu pts_reg=%lu max_pts_gap_ms=%lu mpp_rc_upd=%lu v4l2_bufs=%u dqbuf=%lu qbuf=%lu qerr=%lu inflight=%u mpp=%s mpp_ok=%lu mpp_idr=%lu mpp_kb=%lu mpp_err=%lu rga_ok=%lu rga_err=%lu rga_zc=%d zlm_port=%u zlm_frm=%lu zlm_nalu=%lu rknn_hw=%d rknn_cores=%u rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu rknn_err=%lu rknn_c0=%lu rknn_c1=%lu tracker_active_tracks=%u roi_updates_total=%lu roi_throttled_total=%lu roi_apply_err_cnt=%lu rec_ffmpeg=%d rec_files=%lu rec_drop=%lu rec_fsync_file=%lu rec_fsync_dir=%lu rec_fsync_err=%lu rec_mux_err=%lu rec_write_ms=%u rec_a_trk=%d rec_a_frm=%lu rec_a_pkt=%lu rec_splice_ms=%.2f audio_hw=%d audio_mode=%d audio_dev=%s audio_pcm=%lu audio_sil=%lu audio_xrun=%lu audio_unplug=%lu audio_reconn=%lu audio_xrun_us=%lu audio_reconn_ms=%lu audio_pts_reg=%lu audio_max_gap_ms=%lu audio_realloc=%lu av_off_ms=%.2f av_max_off_ms=%.2f drift_ppm=%.2f resample_ratio=%.6f av_a_reg=%lu av_v_reg=%lu jb_active=%d jb_jit_ms=%.2f jb_loss_pct=%.2f)\n",
                     static_cast<unsigned long>(cap_mb.cap_seq.load(std::memory_order_relaxed)),
                     static_cast<unsigned long>(encoded_seq),
                     static_cast<unsigned long>(cap_mb.bp_drops.load(std::memory_order_relaxed)),
@@ -677,9 +774,35 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                     static_cast<unsigned long>(rec_st.dir_fsync_count),
                     static_cast<unsigned long>(rec_st.fsync_err_cnt),
                     static_cast<unsigned long>(rec_st.mux_err_cnt),
-                    rec_st.max_write_ms);
+                    rec_st.max_write_ms,
+                    rec_st.audio_track_active ? 1 : 0,
+                    static_cast<unsigned long>(rec_st.audio_frames_written),
+                    static_cast<unsigned long>(rec_st.audio_packets_muxed),
+                    rec_st.max_splice_jump_ms,
+                    ast.alsa_hw_active ? 1 : 0,
+                    static_cast<int>(ast.mode),
+                    ast.resolved_device.empty() ? "none" : ast.resolved_device.c_str(),
+                    static_cast<unsigned long>(ast.pcm_frames),
+                    static_cast<unsigned long>(ast.silence_frames),
+                    static_cast<unsigned long>(ast.xrun_cnt),
+                    static_cast<unsigned long>(ast.unplug_cnt),
+                    static_cast<unsigned long>(ast.reconnect_ok_cnt),
+                    static_cast<unsigned long>(ast.max_xrun_recover_us),
+                    static_cast<unsigned long>(ast.max_reconnect_ms),
+                    static_cast<unsigned long>(ast.pts_regressions),
+                    static_cast<unsigned long>(ast.max_pts_gap_ms),
+                    static_cast<unsigned long>(ast.pcm_buffer_reallocs),
+                    avst.av_sync_offset_ms,
+                    avst.max_abs_offset_ms,
+                    avst.drift_ppm,
+                    avst.resample_ratio,
+                    static_cast<unsigned long>(avst.audio_pts_regressions),
+                    static_cast<unsigned long>(avst.video_pts_regressions),
+                    jbst.active ? 1 : 0,
+                    jbst.active ? jbst.audio_udp_jitter_ms : 0.0f,
+                    jbst.active ? jbst.audio_udp_loss_pct : 0.0f);
     } else {
-        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu pool=%zu acq=%lu rec=%lu rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu tracker_active_tracks=%u roi_updates_total=%lu roi_throttled_total=%lu roi_apply_err_cnt=%lu rec_ffmpeg=%d rec_files=%lu rec_drop=%lu rec_fsync_file=%lu rec_fsync_dir=%lu rec_fsync_err=%lu rec_write_ms=%u)\n",
+        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu pool=%zu acq=%lu rec=%lu rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu tracker_active_tracks=%u roi_updates_total=%lu roi_throttled_total=%lu roi_apply_err_cnt=%lu rec_ffmpeg=%d rec_files=%lu rec_drop=%lu rec_fsync_file=%lu rec_fsync_dir=%lu rec_fsync_err=%lu rec_write_ms=%u rec_a_frm=%lu rec_splice_ms=%.2f audio_hw=%d audio_mode=%d audio_dev=%s audio_pcm=%lu audio_sil=%lu audio_xrun=%lu audio_unplug=%lu audio_reconn=%lu audio_pts_reg=%lu audio_realloc=%lu av_off_ms=%.2f av_max_off_ms=%.2f drift_ppm=%.2f resample_ratio=%.6f av_a_reg=%lu av_v_reg=%lu jb_active=%d jb_jit_ms=%.2f jb_loss_pct=%.2f)\n",
                     static_cast<unsigned long>(frame_seq),
                     static_cast<unsigned long>(encoded_seq),
                     static_cast<unsigned long>(sw_dropped_pre_enc),
@@ -701,7 +824,28 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                     static_cast<unsigned long>(rec_st.file_fsync_count),
                     static_cast<unsigned long>(rec_st.dir_fsync_count),
                     static_cast<unsigned long>(rec_st.fsync_err_cnt),
-                    rec_st.max_write_ms);
+                    rec_st.max_write_ms,
+                    static_cast<unsigned long>(rec_st.audio_frames_written),
+                    rec_st.max_splice_jump_ms,
+                    ast.alsa_hw_active ? 1 : 0,
+                    static_cast<int>(ast.mode),
+                    ast.resolved_device.empty() ? "none" : ast.resolved_device.c_str(),
+                    static_cast<unsigned long>(ast.pcm_frames),
+                    static_cast<unsigned long>(ast.silence_frames),
+                    static_cast<unsigned long>(ast.xrun_cnt),
+                    static_cast<unsigned long>(ast.unplug_cnt),
+                    static_cast<unsigned long>(ast.reconnect_ok_cnt),
+                    static_cast<unsigned long>(ast.pts_regressions),
+                    static_cast<unsigned long>(ast.pcm_buffer_reallocs),
+                    avst.av_sync_offset_ms,
+                    avst.max_abs_offset_ms,
+                    avst.drift_ppm,
+                    avst.resample_ratio,
+                    static_cast<unsigned long>(avst.audio_pts_regressions),
+                    static_cast<unsigned long>(avst.video_pts_regressions),
+                    jbst.active ? 1 : 0,
+                    jbst.active ? jbst.audio_udp_jitter_ms : 0.0f,
+                    jbst.active ? jbst.audio_udp_loss_pct : 0.0f);
     }
     return 0;
 }

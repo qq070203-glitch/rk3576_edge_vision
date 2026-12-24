@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
@@ -156,9 +157,20 @@ std::vector<EncodedPacket> PrerecordRing::snapshot_idr_aligned() const {
         return out;
     }
 
+    const uint64_t idr_pts_ns = packets_[idr_idx].pts_mono_ns;
     out.reserve(packets_.size() - idr_idx);
-    for (size_t i = idr_idx; i < packets_.size(); ++i) {
-        out.push_back(packets_[i]);
+    // Align pre-record snapshot to the first video IDR: include all video packets from idr_idx
+    // onwards, and only audio packets with pts_mono_ns >= idr_pts_ns so audio never precedes
+    // session base_pts_ns (prevents negative PTS / av_interleaved_write_frame errors).
+    for (size_t i = 0; i < packets_.size(); ++i) {
+        const auto& p = packets_[i];
+        if (!p.is_audio) {
+            if (i >= idr_idx) {
+                out.push_back(p);
+            }
+        } else if (p.pts_mono_ns >= idr_pts_ns) {
+            out.push_back(p);
+        }
     }
     return out;
 }
@@ -188,13 +200,27 @@ struct AsyncRecorder::MuxSession {
     uint64_t opened_mono_ns = 0;
     uint64_t base_pts_ns = 0;
     int64_t last_pts_90k = -1;
+    int64_t last_audio_pts = -1;
+    uint64_t last_video_rel_ns = 0;
+    uint64_t last_audio_rel_ns = 0;
+    bool has_video_rel = false;
+    bool has_audio_rel = false;
     uint64_t frames_written = 0;
+    uint64_t video_frames_in = 0;
+    uint64_t audio_frames_in = 0;
+    uint64_t audio_packets_out = 0;
     uint64_t bytes_written = 0;
+    std::vector<int16_t> audio_pcm_fifo;
+    uint64_t audio_fifo_base_pts_ns = 0;
 
 #ifdef HAVE_FFMPEG
     AVFormatContext* fmt_ctx = nullptr;
     AVStream* video_st = nullptr;
+    AVStream* audio_st = nullptr;
+    AVCodecContext* audio_enc_ctx = nullptr;
+    AVFrame* audio_frame = nullptr;
     AVPacket* avpkt = nullptr;
+    AVPacket* audio_avpkt = nullptr;
 #else
     int stub_fd = -1;
 #endif
@@ -212,12 +238,19 @@ AsyncRecorder::AsyncRecorder(const EdgeVisionConfig& cfg, TsMirrorFn mirror_cb)
       fdatasync_ns_(static_cast<uint64_t>(std::max(1, cfg.record_fdatasync_sec)) * 1000000000ULL),
       queue_capacity_(std::max<size_t>(4, cfg.record_queue_capacity)),
       postrecord_ns_(static_cast<uint64_t>(std::max(1, cfg.postrecord_seconds)) * 1000000000ULL),
-      prerecord_(cfg.prerecord_seconds, static_cast<size_t>(std::max(1, cfg.prerecord_seconds) * std::max(1, cfg.active_fps) + 60)),
+      prerecord_(cfg.prerecord_seconds,
+                 static_cast<size_t>(std::max(1, cfg.prerecord_seconds) *
+                                         (std::max(1, cfg.active_fps) + 60) +
+                                     120)),
       mirror_cb_(std::move(mirror_cb)),
       codec_(cfg.codec),
       width_(cfg.width),
       height_(cfg.height),
-      fps_(std::max(1, cfg.active_fps)) {}
+      fps_(std::max(1, cfg.active_fps)),
+      audio_enabled_(cfg.enable_audio),
+      audio_sample_rate_(std::max<uint32_t>(8000U, cfg.audio_sample_rate)),
+      audio_channels_(std::max<uint32_t>(1U, cfg.audio_channels)),
+      audio_period_frames_(std::max<uint32_t>(64U, cfg.audio_period_frames)) {}
 
 AsyncRecorder::~AsyncRecorder() {
     stop();
@@ -347,8 +380,19 @@ bool AsyncRecorder::open_mux_session(MuxSession& sess, uint64_t event_id, uint32
     sess.opened_mono_ns = mono_ns();
     sess.base_pts_ns = first_video_pkt ? first_video_pkt->pts_mono_ns : 0;
     sess.last_pts_90k = -1;
+    sess.last_audio_pts = -1;
+    sess.last_video_rel_ns = 0;
+    sess.last_audio_rel_ns = 0;
+    sess.has_video_rel = false;
+    sess.has_audio_rel = false;
     sess.frames_written = 0;
+    sess.video_frames_in = 0;
+    sess.audio_frames_in = 0;
+    sess.audio_packets_out = 0;
     sess.bytes_written = 0;
+    sess.audio_pcm_fifo.clear();
+    sess.audio_pcm_fifo.reserve(4096U * audio_channels_);
+    sess.audio_fifo_base_pts_ns = 0;
 
     VideoCodec codec;
     int width;
@@ -402,6 +446,82 @@ bool AsyncRecorder::open_mux_session(MuxSession& sess, uint64_t event_id, uint32
     sess.video_st->time_base = AVRational{1, 90000};
     sess.video_st->avg_frame_rate = AVRational{fps_, 1};
 
+    // Optional audio track (FFmpeg built-in AAC encoder; compatible with both fMP4 & MPEG-TS).
+    bool audio_ready = false;
+    if (audio_enabled_) {
+        const AVCodec* aac_codec = avcodec_find_encoder(AV_CODEC_ID_AAC);
+        if (aac_codec) {
+            sess.audio_enc_ctx = avcodec_alloc_context3(aac_codec);
+            if (sess.audio_enc_ctx) {
+                sess.audio_enc_ctx->sample_rate = static_cast<int>(audio_sample_rate_);
+                sess.audio_enc_ctx->bit_rate = 32000;
+                sess.audio_enc_ctx->sample_fmt = AV_SAMPLE_FMT_FLTP;
+                if (aac_codec->sample_fmts) {
+                    bool fltp_ok = false;
+                    for (const enum AVSampleFormat* sf = aac_codec->sample_fmts;
+                         *sf != AV_SAMPLE_FMT_NONE; ++sf) {
+                        if (*sf == AV_SAMPLE_FMT_FLTP) {
+                            fltp_ok = true;
+                            break;
+                        }
+                    }
+                    if (!fltp_ok) {
+                        sess.audio_enc_ctx->sample_fmt = aac_codec->sample_fmts[0];
+                    }
+                }
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(59, 24, 100)
+                av_channel_layout_default(&sess.audio_enc_ctx->ch_layout,
+                                          static_cast<int>(audio_channels_));
+#else
+                sess.audio_enc_ctx->channels = static_cast<int>(audio_channels_);
+                sess.audio_enc_ctx->channel_layout =
+                    static_cast<uint64_t>(av_get_default_channel_layout(static_cast<int>(audio_channels_)));
+#endif
+                sess.audio_enc_ctx->time_base = AVRational{1, static_cast<int>(audio_sample_rate_)};
+                if (sess.fmt_ctx->oformat->flags & AVFMT_GLOBALHEADER) {
+                    sess.audio_enc_ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+                }
+                int a_rc = avcodec_open2(sess.audio_enc_ctx, aac_codec, nullptr);
+                if (a_rc >= 0) {
+                    sess.audio_st = avformat_new_stream(sess.fmt_ctx, nullptr);
+                    if (sess.audio_st &&
+                        avcodec_parameters_from_context(sess.audio_st->codecpar, sess.audio_enc_ctx) >= 0) {
+                        sess.audio_st->time_base = AVRational{1, static_cast<int>(audio_sample_rate_)};
+                        sess.audio_frame = av_frame_alloc();
+                        sess.audio_avpkt = av_packet_alloc();
+                        if (sess.audio_frame && sess.audio_avpkt) {
+                            sess.audio_frame->nb_samples =
+                                (sess.audio_enc_ctx->frame_size > 0) ? sess.audio_enc_ctx->frame_size : 1024;
+                            sess.audio_frame->format = sess.audio_enc_ctx->sample_fmt;
+                            sess.audio_frame->sample_rate = sess.audio_enc_ctx->sample_rate;
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(59, 24, 100)
+                            av_channel_layout_copy(&sess.audio_frame->ch_layout,
+                                                   &sess.audio_enc_ctx->ch_layout);
+#else
+                            sess.audio_frame->channels = sess.audio_enc_ctx->channels;
+                            sess.audio_frame->channel_layout = sess.audio_enc_ctx->channel_layout;
+#endif
+                            if (av_frame_get_buffer(sess.audio_frame, 0) >= 0) {
+                                audio_ready = true;
+                            }
+                        }
+                    }
+                } else {
+                    std::fprintf(stderr, "[recorder] WARN: avcodec_open2(AAC) failed: %d; recording video-only\n", a_rc);
+                }
+            }
+            if (!audio_ready) {
+                if (sess.audio_avpkt) av_packet_free(&sess.audio_avpkt);
+                if (sess.audio_frame) av_frame_free(&sess.audio_frame);
+                if (sess.audio_enc_ctx) avcodec_free_context(&sess.audio_enc_ctx);
+                sess.audio_st = nullptr;
+            }
+        } else {
+            std::fprintf(stderr, "[recorder] WARN: AV_CODEC_ID_AAC encoder unavailable; recording video-only\n");
+        }
+    }
+    audio_track_active_.store(audio_ready, std::memory_order_relaxed);
+
     if (!(sess.fmt_ctx->oformat->flags & AVFMT_NOFILE)) {
         rc = avio_open(&sess.fmt_ctx->pb, sess.tmp_path.c_str(), AVIO_FLAG_WRITE);
         if (rc < 0) {
@@ -447,6 +567,7 @@ bool AsyncRecorder::open_mux_session(MuxSession& sess, uint64_t event_id, uint32
     const char magic[8] = {'R', 'K', 'S', 'T', 'U', 'B', '0', '1'};
     write_all_fd(sess.stub_fd, reinterpret_cast<const uint8_t*>(magic), sizeof(magic));
     sess.bytes_written += sizeof(magic);
+    audio_track_active_.store(audio_enabled_, std::memory_order_relaxed);
 #endif
 
     sess.open = true;
@@ -454,16 +575,269 @@ bool AsyncRecorder::open_mux_session(MuxSession& sess, uint64_t event_id, uint32
     return true;
 }
 
+bool AsyncRecorder::encode_and_mux_audio_frame(MuxSession& sess,
+                                               const int16_t* samples,
+                                               int nb_samples,
+                                               int64_t pts_samples) {
+#ifdef HAVE_FFMPEG
+    if (!sess.audio_enc_ctx || !sess.audio_st || !sess.audio_frame || !sess.audio_avpkt || !samples || nb_samples <= 0) {
+        return true;
+    }
+
+    if (av_frame_make_writable(sess.audio_frame) < 0) {
+        mux_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+
+    sess.audio_frame->nb_samples = nb_samples;
+    if (sess.last_audio_pts >= 0 && pts_samples <= sess.last_audio_pts) {
+        audio_pts_regressions_.fetch_add(1, std::memory_order_relaxed);
+        pts_samples = sess.last_audio_pts + nb_samples;
+    }
+    sess.last_audio_pts = pts_samples;
+    sess.audio_frame->pts = pts_samples;
+
+    const int ch = static_cast<int>(audio_channels_);
+    if (sess.audio_enc_ctx->sample_fmt == AV_SAMPLE_FMT_FLTP) {
+        for (int c = 0; c < ch; ++c) {
+            auto* dst = reinterpret_cast<float*>(sess.audio_frame->data[c]);
+            for (int i = 0; i < nb_samples; ++i) {
+                dst[i] = static_cast<float>(samples[i * ch + c]) / 32768.0f;
+            }
+        }
+    } else if (sess.audio_enc_ctx->sample_fmt == AV_SAMPLE_FMT_S16) {
+        std::memcpy(sess.audio_frame->data[0], samples,
+                    static_cast<size_t>(nb_samples * ch) * sizeof(int16_t));
+    } else {
+        // Fallback: zero-fill unsupported format safely
+        for (int c = 0; c < ch; ++c) {
+            if (sess.audio_frame->data[c]) {
+                std::memset(sess.audio_frame->data[c], 0, static_cast<size_t>(nb_samples) * sizeof(float));
+            }
+        }
+    }
+
+    int rc = avcodec_send_frame(sess.audio_enc_ctx, sess.audio_frame);
+    if (rc < 0) {
+        mux_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+
+    while (true) {
+        av_packet_unref(sess.audio_avpkt);
+        rc = avcodec_receive_packet(sess.audio_enc_ctx, sess.audio_avpkt);
+        if (rc == AVERROR(EAGAIN) || rc == AVERROR_EOF) {
+            break;
+        }
+        if (rc < 0) {
+            mux_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        sess.audio_avpkt->stream_index = sess.audio_st->index;
+        av_packet_rescale_ts(sess.audio_avpkt, sess.audio_enc_ctx->time_base, sess.audio_st->time_base);
+        const int pkt_bytes = sess.audio_avpkt->size;
+        int wrc = av_interleaved_write_frame(sess.fmt_ctx, sess.audio_avpkt);
+        if (wrc < 0) {
+            mux_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        ++sess.audio_packets_out;
+        audio_packets_muxed_.fetch_add(1, std::memory_order_relaxed);
+        sess.bytes_written += static_cast<uint64_t>(std::max(0, pkt_bytes));
+    }
+    return true;
+#else
+    (void)sess;
+    (void)samples;
+    (void)nb_samples;
+    (void)pts_samples;
+    return true;
+#endif
+}
+
+void AsyncRecorder::flush_audio_encoder(MuxSession& sess) {
+#ifdef HAVE_FFMPEG
+    if (!sess.audio_enc_ctx || !sess.audio_st || !sess.audio_frame || !sess.audio_avpkt || !sess.fmt_ctx) {
+        return;
+    }
+
+    const int ch = static_cast<int>(audio_channels_);
+    const int frame_samples =
+        (sess.audio_enc_ctx->frame_size > 0) ? sess.audio_enc_ctx->frame_size : 1024;
+
+    // Zero-pad any remaining tail PCM samples in the 1024-sample FIFO so tail audio is never lost.
+    if (!sess.audio_pcm_fifo.empty()) {
+        const size_t target_elems = static_cast<size_t>(frame_samples * ch);
+        if (sess.audio_pcm_fifo.size() < target_elems) {
+            sess.audio_pcm_fifo.resize(target_elems, 0);
+        }
+        const uint64_t rel_ns =
+            (sess.audio_fifo_base_pts_ns >= sess.base_pts_ns)
+                ? (sess.audio_fifo_base_pts_ns - sess.base_pts_ns)
+                : 0ULL;
+        const int64_t pts_samples = static_cast<int64_t>(
+            (rel_ns * static_cast<uint64_t>(audio_sample_rate_)) / 1000000000ULL);
+        encode_and_mux_audio_frame(sess, sess.audio_pcm_fifo.data(), frame_samples, pts_samples);
+        sess.audio_pcm_fifo.clear();
+    }
+
+    // Explicit EOF flush of AAC encoder.
+    if (avcodec_send_frame(sess.audio_enc_ctx, nullptr) >= 0) {
+        while (true) {
+            av_packet_unref(sess.audio_avpkt);
+            int rc = avcodec_receive_packet(sess.audio_enc_ctx, sess.audio_avpkt);
+            if (rc == AVERROR(EAGAIN) || rc == AVERROR_EOF || rc < 0) {
+                break;
+            }
+            sess.audio_avpkt->stream_index = sess.audio_st->index;
+            av_packet_rescale_ts(sess.audio_avpkt, sess.audio_enc_ctx->time_base, sess.audio_st->time_base);
+            const int pkt_bytes = sess.audio_avpkt->size;
+            if (av_interleaved_write_frame(sess.fmt_ctx, sess.audio_avpkt) >= 0) {
+                ++sess.audio_packets_out;
+                audio_packets_muxed_.fetch_add(1, std::memory_order_relaxed);
+                sess.bytes_written += static_cast<uint64_t>(std::max(0, pkt_bytes));
+            }
+        }
+    }
+#else
+    (void)sess;
+#endif
+}
+
+void AsyncRecorder::release_mux_resources(MuxSession& sess) {
+#ifdef HAVE_FFMPEG
+    if (sess.audio_avpkt) {
+        av_packet_free(&sess.audio_avpkt);
+    }
+    if (sess.audio_frame) {
+        av_frame_free(&sess.audio_frame);
+    }
+    if (sess.audio_enc_ctx) {
+        avcodec_free_context(&sess.audio_enc_ctx);
+    }
+    if (sess.avpkt) {
+        av_packet_free(&sess.avpkt);
+    }
+    if (sess.fmt_ctx) {
+        if (sess.fmt_ctx->pb) {
+            avio_closep(&sess.fmt_ctx->pb);
+        }
+        avformat_free_context(sess.fmt_ctx);
+        sess.fmt_ctx = nullptr;
+        sess.video_st = nullptr;
+        sess.audio_st = nullptr;
+    }
+#else
+    if (sess.stub_fd >= 0) {
+        close(sess.stub_fd);
+        sess.stub_fd = -1;
+    }
+#endif
+    sess.audio_pcm_fifo.clear();
+}
+
 bool AsyncRecorder::write_mux_packet(MuxSession& sess, const EncodedPacket& pkt) {
-    if (!sess.open || pkt.data.empty() || pkt.is_audio) return true;
+    if (!sess.open || pkt.data.empty()) return true;
+
+    if (pkt.is_audio) {
+        if (!audio_enabled_) return true;
+        // Never allow an audio packet preceding session base_pts_ns (guards against negative PTS
+        // and av_interleaved_write_frame interleaving errors at pre-record splice start).
+        if (sess.base_pts_ns > 0 && pkt.pts_mono_ns < sess.base_pts_ns) {
+            pre_base_audio_dropped_.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        const uint64_t rel_ns =
+            (pkt.pts_mono_ns >= sess.base_pts_ns) ? (pkt.pts_mono_ns - sess.base_pts_ns) : 0ULL;
+        sess.last_audio_rel_ns = rel_ns;
+        sess.has_audio_rel = true;
+        if (sess.has_video_rel) {
+            const int64_t off_us =
+                static_cast<int64_t>(static_cast<int64_t>(sess.last_video_rel_ns) -
+                                     static_cast<int64_t>(sess.last_audio_rel_ns)) /
+                1000LL;
+            last_session_av_offset_us_.store(off_us, std::memory_order_relaxed);
+        }
+
+        const size_t total_samples = pkt.data.size() / sizeof(int16_t);
+        if (total_samples == 0) return true;
+        ++sess.audio_frames_in;
+        audio_frames_written_.fetch_add(1, std::memory_order_relaxed);
+
+#ifdef HAVE_FFMPEG
+        if (!sess.audio_enc_ctx || !sess.audio_st) return true;
+        const auto* pcm_ptr = reinterpret_cast<const int16_t*>(pkt.data.data());
+        if (sess.audio_pcm_fifo.empty()) {
+            sess.audio_fifo_base_pts_ns = pkt.pts_mono_ns;
+        }
+        sess.audio_pcm_fifo.insert(sess.audio_pcm_fifo.end(), pcm_ptr, pcm_ptr + total_samples);
+
+        const int ch = static_cast<int>(audio_channels_);
+        const int frame_samples =
+            (sess.audio_enc_ctx->frame_size > 0) ? sess.audio_enc_ctx->frame_size : 1024;
+        const size_t frame_elems = static_cast<size_t>(frame_samples * ch);
+        const uint64_t frame_dur_ns =
+            (static_cast<uint64_t>(frame_samples) * 1000000000ULL) / audio_sample_rate_;
+
+        while (sess.audio_pcm_fifo.size() >= frame_elems) {
+            const uint64_t fifo_rel_ns =
+                (sess.audio_fifo_base_pts_ns >= sess.base_pts_ns)
+                    ? (sess.audio_fifo_base_pts_ns - sess.base_pts_ns)
+                    : 0ULL;
+            const int64_t pts_samples = static_cast<int64_t>(
+                (fifo_rel_ns * static_cast<uint64_t>(audio_sample_rate_)) / 1000000000ULL);
+            if (!encode_and_mux_audio_frame(sess, sess.audio_pcm_fifo.data(), frame_samples, pts_samples)) {
+                return false;
+            }
+            sess.audio_pcm_fifo.erase(sess.audio_pcm_fifo.begin(),
+                                      sess.audio_pcm_fifo.begin() + static_cast<ptrdiff_t>(frame_elems));
+            sess.audio_fifo_base_pts_ns += frame_dur_ns;
+        }
+        return true;
+#else
+        const int64_t pts_samples = static_cast<int64_t>(
+            (rel_ns * static_cast<uint64_t>(audio_sample_rate_)) / 1000000000ULL);
+        if (sess.last_audio_pts >= 0 && pts_samples <= sess.last_audio_pts) {
+            audio_pts_regressions_.fetch_add(1, std::memory_order_relaxed);
+        }
+        sess.last_audio_pts = std::max(pts_samples, sess.last_audio_pts + 1);
+        uint32_t len_be = static_cast<uint32_t>(pkt.data.size());
+        uint8_t hdr[5] = {
+            static_cast<uint8_t>((len_be >> 24) & 0xFF),
+            static_cast<uint8_t>((len_be >> 16) & 0xFF),
+            static_cast<uint8_t>((len_be >> 8) & 0xFF),
+            static_cast<uint8_t>(len_be & 0xFF),
+            static_cast<uint8_t>(2) // audio marker
+        };
+        if (!write_all_fd(sess.stub_fd, hdr, sizeof(hdr)) ||
+            !write_all_fd(sess.stub_fd, pkt.data.data(), pkt.data.size())) {
+            mux_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        ++sess.audio_packets_out;
+        audio_packets_muxed_.fetch_add(1, std::memory_order_relaxed);
+        sess.bytes_written += pkt.data.size();
+        return true;
+#endif
+    }
 
     if (sess.base_pts_ns == 0 && pkt.pts_mono_ns > 0) {
         sess.base_pts_ns = pkt.pts_mono_ns;
     }
     uint64_t rel_ns = (pkt.pts_mono_ns >= sess.base_pts_ns) ? (pkt.pts_mono_ns - sess.base_pts_ns) : 0;
+    sess.last_video_rel_ns = rel_ns;
+    sess.has_video_rel = true;
+    if (sess.has_audio_rel) {
+        const int64_t off_us =
+            static_cast<int64_t>(static_cast<int64_t>(sess.last_video_rel_ns) -
+                                 static_cast<int64_t>(sess.last_audio_rel_ns)) /
+            1000LL;
+        last_session_av_offset_us_.store(off_us, std::memory_order_relaxed);
+    }
     int64_t pts_90k = static_cast<int64_t>((rel_ns * 90ULL) / 1000000ULL);
     const int64_t default_step = std::max<int64_t>(1, 90000 / std::max(1, fps_));
     if (sess.last_pts_90k >= 0 && pts_90k <= sess.last_pts_90k) {
+        video_pts_regressions_.fetch_add(1, std::memory_order_relaxed);
         pts_90k = sess.last_pts_90k + default_step;
     }
     sess.last_pts_90k = pts_90k;
@@ -506,6 +880,8 @@ bool AsyncRecorder::write_mux_packet(MuxSession& sess, const EncodedPacket& pkt)
 #endif
 
     ++sess.frames_written;
+    ++sess.video_frames_in;
+    video_frames_written_.fetch_add(1, std::memory_order_relaxed);
     sess.bytes_written += pkt.data.size();
     if (mirror_cb_) {
         mirror_cb_(pkt.data.data(), pkt.data.size());
@@ -518,9 +894,8 @@ bool AsyncRecorder::finalize_mux_session(MuxSession& sess) {
     const uint64_t t0 = mono_ns();
 
 #ifdef HAVE_FFMPEG
-    if (sess.avpkt) {
-        av_packet_free(&sess.avpkt);
-    }
+    // Explicitly flush AAC 1024-sample FIFO and encoder BEFORE writing container trailer.
+    flush_audio_encoder(sess);
     if (sess.fmt_ctx) {
         int tr = av_write_trailer(sess.fmt_ctx);
         if (tr < 0) {
@@ -528,18 +903,10 @@ bool AsyncRecorder::finalize_mux_session(MuxSession& sess) {
         }
         if (sess.fmt_ctx->pb) {
             avio_flush(sess.fmt_ctx->pb);
-            avio_closep(&sess.fmt_ctx->pb);
         }
-        avformat_free_context(sess.fmt_ctx);
-        sess.fmt_ctx = nullptr;
-        sess.video_st = nullptr;
-    }
-#else
-    if (sess.stub_fd >= 0) {
-        close(sess.stub_fd);
-        sess.stub_fd = -1;
     }
 #endif
+    release_mux_resources(sess);
     sess.open = false;
 
     if (sess.frames_written == 0) {
@@ -574,33 +941,18 @@ bool AsyncRecorder::finalize_mux_session(MuxSession& sess) {
     enforce_retention_quota();
 
     std::fprintf(stderr,
-                 "[recorder] committed %s (frames=%lu bytes=%luB finalize_ms=%u fsync_ok=%d/%d)\n",
+                 "[recorder] committed %s (v_frames=%lu a_frames=%lu a_pkts=%lu bytes=%luB finalize_ms=%u fsync_ok=%d/%d)\n",
                  sess.final_name.c_str(),
-                 static_cast<unsigned long>(sess.frames_written),
+                 static_cast<unsigned long>(sess.video_frames_in),
+                 static_cast<unsigned long>(sess.audio_frames_in),
+                 static_cast<unsigned long>(sess.audio_packets_out),
                  static_cast<unsigned long>(sess.bytes_written),
                  elapsed_ms, file_synced ? 1 : 0, dir_synced ? 1 : 0);
     return file_synced && dir_synced;
 }
 
 void AsyncRecorder::abort_mux_session(MuxSession& sess) {
-#ifdef HAVE_FFMPEG
-    if (sess.avpkt) {
-        av_packet_free(&sess.avpkt);
-    }
-    if (sess.fmt_ctx) {
-        if (sess.fmt_ctx->pb) {
-            avio_closep(&sess.fmt_ctx->pb);
-        }
-        avformat_free_context(sess.fmt_ctx);
-        sess.fmt_ctx = nullptr;
-        sess.video_st = nullptr;
-    }
-#else
-    if (sess.stub_fd >= 0) {
-        close(sess.stub_fd);
-        sess.stub_fd = -1;
-    }
-#endif
+    release_mux_resources(sess);
     if (!sess.tmp_path.empty()) {
         unlink(sess.tmp_path.c_str());
     }
@@ -687,6 +1039,16 @@ RecorderStats AsyncRecorder::stats() const {
     st.ffmpeg_active = false;
 #endif
     st.recording_active = recording_active_.load(std::memory_order_acquire);
+    st.audio_track_active = audio_track_active_.load(std::memory_order_relaxed);
+    st.video_frames_written = video_frames_written_.load(std::memory_order_relaxed);
+    st.audio_frames_written = audio_frames_written_.load(std::memory_order_relaxed);
+    st.audio_packets_muxed = audio_packets_muxed_.load(std::memory_order_relaxed);
+    st.video_pts_regressions = video_pts_regressions_.load(std::memory_order_relaxed);
+    st.audio_pts_regressions = audio_pts_regressions_.load(std::memory_order_relaxed);
+    st.pre_base_audio_dropped = pre_base_audio_dropped_.load(std::memory_order_relaxed);
+    st.max_splice_jump_ms = static_cast<double>(max_splice_jump_us_.load(std::memory_order_relaxed)) / 1000.0;
+    st.last_session_av_offset_ms =
+        static_cast<double>(last_session_av_offset_us_.load(std::memory_order_relaxed)) / 1000.0;
     return st;
 }
 
@@ -699,7 +1061,52 @@ void AsyncRecorder::io_loop() {
     MuxSession sess;
     uint32_t session_seq = 0;
     uint64_t last_flush_ns = mono_ns();
-    uint64_t last_written_pts_ns = 0;
+    // Independent monotonic dedup cursors for video and audio so higher-rate audio (50 Hz)
+    // and video (5-30 fps) never drop each other at the pre-record -> live splice boundary.
+    uint64_t last_written_video_pts_ns = 0;
+    uint64_t last_written_audio_pts_ns = 0;
+    bool awaiting_video_splice = false;
+    bool awaiting_audio_splice = false;
+    const uint64_t nominal_video_step_ns = 1000000000ULL / static_cast<uint64_t>(std::max(1, fps_));
+    const uint64_t nominal_audio_step_ns =
+        (static_cast<uint64_t>(audio_period_frames_) * 1000000000ULL) /
+        static_cast<uint64_t>(std::max<uint32_t>(1U, audio_sample_rate_));
+
+    auto record_splice_jump = [&](uint64_t prev_pts_ns, uint64_t cur_pts_ns, uint64_t nominal_step_ns) {
+        if (prev_pts_ns == 0 || cur_pts_ns <= prev_pts_ns) return;
+        const uint64_t gap_ns = cur_pts_ns - prev_pts_ns;
+        const uint64_t extra_ns = (gap_ns > nominal_step_ns) ? (gap_ns - nominal_step_ns) : 0ULL;
+        const uint64_t extra_us = extra_ns / 1000ULL;
+        uint64_t prev_max = max_splice_jump_us_.load(std::memory_order_relaxed);
+        while (extra_us > prev_max &&
+               !max_splice_jump_us_.compare_exchange_weak(prev_max, extra_us, std::memory_order_relaxed)) {}
+    };
+
+    auto write_dedup_packet = [&](const EncodedPacket& p, bool check_splice) {
+        if (p.is_audio) {
+            if (p.pts_mono_ns == 0 || p.pts_mono_ns > last_written_audio_pts_ns) {
+                if (check_splice && awaiting_audio_splice) {
+                    record_splice_jump(last_written_audio_pts_ns, p.pts_mono_ns, nominal_audio_step_ns);
+                    awaiting_audio_splice = false;
+                }
+                write_mux_packet(sess, p);
+                if (p.pts_mono_ns > last_written_audio_pts_ns) {
+                    last_written_audio_pts_ns = p.pts_mono_ns;
+                }
+            }
+        } else {
+            if (p.pts_mono_ns == 0 || p.pts_mono_ns > last_written_video_pts_ns) {
+                if (check_splice && awaiting_video_splice) {
+                    record_splice_jump(last_written_video_pts_ns, p.pts_mono_ns, nominal_video_step_ns);
+                    awaiting_video_splice = false;
+                }
+                write_mux_packet(sess, p);
+                if (p.pts_mono_ns > last_written_video_pts_ns) {
+                    last_written_video_pts_ns = p.pts_mono_ns;
+                }
+            }
+        }
+    };
 
     while (!stop_flag_.load(std::memory_order_acquire)) {
         bool alarm_triggered = false;
@@ -748,13 +1155,13 @@ void AsyncRecorder::io_loop() {
                 if (first_vid) {
                     if (open_mux_session(sess, alarm_id, session_seq++, first_vid)) {
                         sess.end_mono_ns = target_end;
-                        last_written_pts_ns = 0;
+                        last_written_video_pts_ns = 0;
+                        last_written_audio_pts_ns = 0;
                         for (const auto& p : pre) {
-                            write_mux_packet(sess, p);
-                            if (p.pts_mono_ns > last_written_pts_ns) {
-                                last_written_pts_ns = p.pts_mono_ns;
-                            }
+                            write_dedup_packet(p, /*check_splice=*/false);
                         }
+                        awaiting_video_splice = (last_written_video_pts_ns > 0);
+                        awaiting_audio_splice = (last_written_audio_pts_ns > 0);
                         last_flush_ns = mono_ns();
                     }
                 } else {
@@ -768,18 +1175,16 @@ void AsyncRecorder::io_loop() {
         if (has_pkt) {
             if (!sess.open && sess.end_mono_ns > 0 && !pkt.is_audio && pkt.is_idr) {
                 if (open_mux_session(sess, sess.event_id, session_seq++, &pkt)) {
-                    last_written_pts_ns = 0;
+                    last_written_video_pts_ns = 0;
+                    last_written_audio_pts_ns = 0;
+                    awaiting_video_splice = false;
+                    awaiting_audio_splice = false;
                     last_flush_ns = mono_ns();
                 }
             }
             if (sess.open) {
-                // Skip packets already spliced from the pre-record snapshot.
-                if (pkt.pts_mono_ns == 0 || pkt.pts_mono_ns > last_written_pts_ns) {
-                    write_mux_packet(sess, pkt);
-                    if (pkt.pts_mono_ns > last_written_pts_ns) {
-                        last_written_pts_ns = pkt.pts_mono_ns;
-                    }
-                }
+                // Skip packets already spliced from the pre-record snapshot (per-track dedup).
+                write_dedup_packet(pkt, /*check_splice=*/true);
             }
         }
 
@@ -822,12 +1227,7 @@ void AsyncRecorder::io_loop() {
             queue_depth_.store(0, std::memory_order_relaxed);
         }
         for (const auto& p : tail) {
-            if (p.pts_mono_ns == 0 || p.pts_mono_ns > last_written_pts_ns) {
-                write_mux_packet(sess, p);
-                if (p.pts_mono_ns > last_written_pts_ns) {
-                    last_written_pts_ns = p.pts_mono_ns;
-                }
-            }
+            write_dedup_packet(p, /*check_splice=*/true);
         }
         finalize_mux_session(sess);
     } else {

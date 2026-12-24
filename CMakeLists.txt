@@ -49,6 +49,8 @@ add_library(edge_vision_core STATIC
     src/roi_fsm.cpp
     src/async_recorder.cpp
     src/audio_capture.cpp
+    src/audio_jitter_buffer.cpp
+    src/av_sync.cpp
     src/ipc_client.cpp
     src/pipeline.cpp
 )
@@ -57,8 +59,18 @@ target_compile_options(edge_vision_core PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(edge_vision_core PUBLIC bytetrack pthread rt)
 
 if(ENABLE_ALSA)
-    target_compile_definitions(edge_vision_core PUBLIC HAVE_ALSA)
-    target_link_libraries(edge_vision_core PUBLIC asound)
+    find_path(ALSA_INCLUDE_DIR alsa/asoundlib.h
+        HINTS /usr/include /usr/local/include)
+    find_library(ALSA_LIB asound
+        HINTS /usr/lib /usr/lib/${CMAKE_LIBRARY_ARCHITECTURE} /usr/local/lib)
+    if(ALSA_INCLUDE_DIR AND ALSA_LIB)
+        message(STATUS "ALSA library found: ${ALSA_LIB} (${ALSA_INCLUDE_DIR})")
+        target_compile_definitions(edge_vision_core PUBLIC HAVE_ALSA)
+        target_include_directories(edge_vision_core PUBLIC ${ALSA_INCLUDE_DIR})
+        target_link_libraries(edge_vision_core PUBLIC ${ALSA_LIB})
+    else()
+        message(STATUS "ENABLE_ALSA=ON requested, but alsa/asoundlib.h or libasound not found; using degraded silence/mock audio path")
+    endif()
 endif()
 if(ENABLE_RKNN)
     find_path(RKNN_INCLUDE_DIR rknn_api.h
@@ -125,6 +137,10 @@ target_link_libraries(edge_vision PRIVATE edge_vision_core)
 
 add_executable(test_edge_vision_core src/test_core.cpp)
 target_link_libraries(test_edge_vision_core PRIVATE edge_vision_core)
+
+add_executable(bench_audio_jb src/bench_audio_jb.cpp)
+target_link_libraries(bench_audio_jb PRIVATE edge_vision_core)
+target_compile_options(bench_audio_jb PRIVATE -Wall -Wextra -Werror)
 
 if(EDGE_VISION_FFMPEG_RPATH)
     # Use DT_RPATH (--disable-new-dtags) so transitive dependencies of libavformat

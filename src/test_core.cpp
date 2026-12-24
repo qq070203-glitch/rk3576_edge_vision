@@ -1,5 +1,7 @@
 #include "async_recorder.hpp"
 #include "audio_capture.hpp"
+#include "audio_jitter_buffer.hpp"
+#include "av_sync.hpp"
 #include "config.hpp"
 #include "dmabuf_frame.hpp"
 #include "ipc_client.hpp"
@@ -27,24 +29,69 @@ namespace {
 
 class MockAudioBackend final : public AudioBackend {
 public:
-    int open(const std::string&, uint32_t, uint32_t, uint32_t) override { return 0; }
+    bool is_real_hardware() const override { return false; }
+    std::string backend_name() const override { return "mock"; }
+
+    std::vector<AudioDeviceInfo> enumerate_capture_devices() override {
+        std::lock_guard<std::mutex> lk(mu_);
+        return devices_;
+    }
+
+    int open(const std::string& dev, const AudioHwParams& req,
+             AudioHwParams* actual_out) override {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (fail_open_) return -ENODEV;
+        opened_devices_.push_back(dev);
+        open_calls_.fetch_add(1, std::memory_order_relaxed);
+        if (actual_out) *actual_out = req;
+        closed_.store(false, std::memory_order_relaxed);
+        return 0;
+    }
+
     int read_frames(int16_t* dst, uint32_t frames) override {
-        int step = step_++;
+        int step = step_.fetch_add(1, std::memory_order_relaxed);
         if (step == 0 || step == 2) return -EPIPE; // inject XRUN
-        if (step == 4) return -ENODEV;             // inject USB unplug
+        if (step == 3) return -ESTRPIPE;           // inject suspend
+        if (step == 5) {
+            // Simulate USB unplug: remove card from enumeration until test replugs it
+            set_devices({});
+            return -ENODEV;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
         std::memset(dst, 0x11, frames * sizeof(int16_t));
         return static_cast<int>(frames);
     }
-    int prepare() override { ++prepare_calls_; return 0; }
-    int resume() override { return 0; }
-    void close() override { closed_ = true; }
 
-    int prepare_calls() const { return prepare_calls_.load(); }
-    bool closed() const { return closed_.load(); }
+    int prepare() override { prepare_calls_.fetch_add(1, std::memory_order_relaxed); return 0; }
+    int resume() override { resume_calls_.fetch_add(1, std::memory_order_relaxed); return 0; }
+    void close() override { closed_.store(true, std::memory_order_relaxed); }
+
+    void set_devices(std::vector<AudioDeviceInfo> devs) {
+        std::lock_guard<std::mutex> lk(mu_);
+        devices_ = std::move(devs);
+    }
+    void set_fail_open(bool v) {
+        std::lock_guard<std::mutex> lk(mu_);
+        fail_open_ = v;
+    }
+    std::vector<std::string> opened_devices() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return opened_devices_;
+    }
+    int open_calls() const { return open_calls_.load(std::memory_order_relaxed); }
+    int prepare_calls() const { return prepare_calls_.load(std::memory_order_relaxed); }
+    int resume_calls() const { return resume_calls_.load(std::memory_order_relaxed); }
+    bool closed() const { return closed_.load(std::memory_order_relaxed); }
 
 private:
+    mutable std::mutex mu_;
+    std::vector<AudioDeviceInfo> devices_;
+    std::vector<std::string> opened_devices_;
+    bool fail_open_ = false;
     std::atomic<int> step_{0};
+    std::atomic<int> open_calls_{0};
     std::atomic<int> prepare_calls_{0};
+    std::atomic<int> resume_calls_{0};
     std::atomic<bool> closed_{false};
 };
 
@@ -417,27 +464,146 @@ void test_async_recorder_pool_and_fdatasync() {
                 st.ffmpeg_active ? 1 : 0);
 }
 
-void test_audio_xrun_and_disconnect_degrade() {
+void test_audio_device_name_matching() {
+    assert(normalize_audio_name("  KT   USB  Audio  ") == "kt usb audio");
+
+    std::vector<AudioDeviceInfo> devs = {
+        {0, 0, "rockchiphdmi0", "rockchip-hdmi0", "rockchip-hdmi0", "rockchip-hdmi", "plughw:0,0", false},
+        {1, 0, "rockchipes8388", "rockchip-es8388", "rockchip-es8388", "es8388", "plughw:1,0", true},
+        {3, 0, "Audio", "  KT USB Audio - UAC1  ", "KTMicro KT USB Audio at usb-fc800000", "USB-Audio", "plughw:3,0", true},
+    };
+
+    AudioDeviceInfo matched{};
+    // Substring + whitespace/case normalization matches USB capture device regardless of card index
+    assert(match_audio_device_by_name(devs, "KT USB Audio", &matched));
+    assert(matched.card == 3 && matched.device == 0 && matched.pcm_device == "plughw:3,0");
+    assert(matched.driver == "USB-Audio");
+
+    // Playback-only card must never match as capture device
+    assert(!match_audio_device_by_name(devs, "rockchip-hdmi0", &matched));
+
+    // Unknown card must NOT silently fall back to another card
+    assert(!match_audio_device_by_name(devs, "NonExistent Mic", &matched));
+    assert(!match_audio_device_by_name(devs, "   ", &matched));
+
+    std::printf("[PASS] Audio dynamic name matching (normalize, substring, skip playback-only, no silent fallback)\n");
+}
+
+void test_audio_xrun_hotplug_silence_and_reconnect() {
     EdgeVisionConfig cfg;
     cfg.enable_audio = true;
-    cfg.audio_period_frames = 160;
+    cfg.alsa_device = "auto";
+    cfg.alsa_device_name = "KT USB Audio";
+    cfg.audio_sample_rate = 16000;
+    cfg.audio_channels = 1;
+    cfg.audio_period_frames = 320;
+    cfg.audio_buffer_frames = 1280;
+    cfg.audio_reconnect_interval_ms = 30;
 
     auto mock = std::make_unique<MockAudioBackend>();
     auto* raw = mock.get();
-    std::atomic<int> seen{0};
+    raw->set_devices({
+        {2, 0, "Audio", " KT USB Audio ", "KTMicro KT USB Audio", "USB-Audio", "plughw:2,0", true}
+    });
 
-    AudioCapture cap(cfg, std::move(mock), [&](const AudioFrame&) { seen.fetch_add(1); });
+    std::mutex pts_mu;
+    std::vector<uint64_t> all_pts;
+    std::vector<uint64_t> degraded_silence_pts;
+    std::atomic<bool> in_unplug_window{false};
+
+    AudioCapture cap(cfg, std::move(mock), [&](const AudioFrame& af) {
+        std::lock_guard<std::mutex> lk(pts_mu);
+        all_pts.push_back(af.pts_mono_ns);
+        if (in_unplug_window.load(std::memory_order_acquire) && af.is_silence) {
+            degraded_silence_pts.push_back(af.pts_mono_ns);
+        }
+    });
     cap.start();
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    // Wait until initial XRUNs + suspend + USB unplug (-ENODEV) have occurred
+    for (int i = 0; i < 100 && cap.unplug_count() == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    assert(cap.unplug_count() == 1);
+    assert(cap.mode() == IPC_AUDIO_DEGRADED_VIDEO_ONLY);
+    assert(raw->closed());
+
+    // Keep unplugged for ~120 ms to verify continuous 20 ms silence frames with advancing PTS
+    in_unplug_window.store(true, std::memory_order_release);
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    in_unplug_window.store(false, std::memory_order_release);
+
+    // Simulate USB mic replugged on a NEW card index (card 4 instead of card 2)
+    raw->set_devices({
+        {4, 0, "Audio", "KT USB Audio - Replugged", "KTMicro KT USB Audio", "USB-Audio", "plughw:4,0", true}
+    });
+
+    for (int i = 0; i < 100 && cap.reconnect_ok_count() == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+
+    AudioStats st = cap.stats();
     cap.stop();
 
     assert(raw->prepare_calls() == 2);
-    assert(raw->closed());
-    assert(cap.xrun_count() == 2);
-    assert(cap.silence_frames_emitted() == 2);
-    assert(cap.pcm_frames_emitted() == 2);
-    assert(cap.mode() == IPC_AUDIO_DEGRADED_VIDEO_ONLY);
-    std::printf("[PASS] AudioCapture XRUN prepare+silence & -ENODEV video-only degradation\n");
+    assert(raw->resume_calls() == 1);
+    assert(raw->open_calls() == 2);
+    auto opened = raw->opened_devices();
+    assert(opened.size() == 2 && opened[0] == "plughw:2,0" && opened[1] == "plughw:4,0");
+
+    assert(!st.alsa_hw_active); // Mock backend must NEVER claim real ALSA hardware
+    assert(st.mode == IPC_AUDIO_ACTIVE);
+    assert(st.xrun_cnt == 2);
+    assert(st.suspend_cnt == 1);
+    assert(st.unplug_cnt == 1);
+    assert(st.reconnect_ok_cnt == 1);
+    assert(st.pcm_frames >= 3);
+    assert(st.silence_frames >= 5);
+    assert(st.pts_regressions == 0);
+    assert(st.pcm_buffer_reallocs == 0);
+    assert(st.resolved_device == "plughw:4,0");
+    assert(st.matched_card_driver == "USB-Audio");
+
+    // Verify ALL emitted audio frames (PCM + silence) have strictly monotonic advancing PTS
+    {
+        std::lock_guard<std::mutex> lk(pts_mu);
+        assert(all_pts.size() >= 8);
+        for (size_t i = 1; i < all_pts.size(); ++i) {
+            assert(all_pts[i] > all_pts[i - 1]);
+        }
+        assert(degraded_silence_pts.size() >= 3);
+        for (size_t i = 1; i < degraded_silence_pts.size(); ++i) {
+            assert(degraded_silence_pts[i] > degraded_silence_pts[i - 1]);
+        }
+    }
+
+    // Verify fast interruptible stop() while waiting in degraded/reconnect loop
+    {
+        EdgeVisionConfig cfg2 = cfg;
+        cfg2.audio_reconnect_interval_ms = 5000;
+        auto mock2 = std::make_unique<MockAudioBackend>();
+        mock2->set_fail_open(true);
+        AudioCapture cap2(cfg2, std::move(mock2), nullptr);
+        cap2.start();
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        assert(cap2.mode() == IPC_AUDIO_DEGRADED_VIDEO_ONLY);
+        auto t0 = std::chrono::steady_clock::now();
+        cap2.stop();
+        auto stop_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        assert(stop_ms < 200);
+    }
+
+    std::printf("[PASS] AudioCapture dynamic match, XRUN/ESTRPIPE, -ENODEV silence PTS & card-index-change reconnect "
+                "(xrun=%lu unplug=%lu reconn=%lu pcm=%lu sil=%lu max_xrun_us=%lu reconn_ms=%lu)\n",
+                static_cast<unsigned long>(st.xrun_cnt),
+                static_cast<unsigned long>(st.unplug_cnt),
+                static_cast<unsigned long>(st.reconnect_ok_cnt),
+                static_cast<unsigned long>(st.pcm_frames),
+                static_cast<unsigned long>(st.silence_frames),
+                static_cast<unsigned long>(st.max_xrun_recover_us),
+                static_cast<unsigned long>(st.last_reconnect_ms));
 }
 
 void test_ipc_abi_mismatch_rejected() {
@@ -803,6 +969,438 @@ void test_roi_controller_clip_deadband_throttle_and_fallback() {
     std::printf("[PASS] RoiController mapping/clip, deadband/interval throttle, err_cnt & stale/empty clear\n");
 }
 
+void test_av_sync_clock_drift_and_resampling() {
+    constexpr uint32_t kRate = 16000;
+    constexpr size_t kPeriod = 320; // 20 ms
+    std::vector<int16_t> sine(kPeriod);
+    for (size_t i = 0; i < kPeriod; ++i) {
+        sine[i] = static_cast<int16_t>(12000.0 * std::sin(2.0 * 3.14159265358979 * 440.0 * static_cast<double>(i) / kRate));
+    }
+
+    // 1. Uncompensated baseline (+200 ppm crystal drift over 6 min = 18000 frames -> ~72 ms drift > 40 ms)
+    {
+        AvSyncConfig cfg;
+        cfg.sample_rate = kRate;
+        cfg.channels = 1;
+        cfg.enable_compensation = false;
+        AvSyncController sync(cfg);
+        SyncedAudioOutput out;
+
+        const double true_drift_ppm = 200.0;
+        const double nominal_step_ns = 20000000.0;
+        const double hw_wall_step_ns = nominal_step_ns / (1.0 + true_drift_ppm * 1e-6);
+        const uint64_t t0 = 10000000000ULL;
+
+        double drift_at_10s = 0.0;
+        for (int i = 0; i < 18000; ++i) {
+            const uint64_t wall_ns = t0 + static_cast<uint64_t>(std::llround(static_cast<double>(i + 1) * hw_wall_step_ns));
+            sync.process_audio(sine.data(), kPeriod, wall_ns, false, &out);
+            if (i == 499) { // 10 s
+                drift_at_10s = sync.stats().drift_ppm;
+            }
+        }
+        const AvSyncStats st = sync.stats();
+        assert(std::fabs(drift_at_10s - true_drift_ppm) < 15.0);
+        assert(st.max_abs_offset_ms > 50.0); // Proves uncompensated crystal drift breaks 40 ms bound
+        assert(st.audio_pts_regressions == 0);
+    }
+
+    // 2. Compensated +200 ppm & -200 ppm crystal drift with +/-1.5 ms USB polling jitter over 6 min
+    for (double true_drift_ppm : {200.0, -200.0}) {
+        AvSyncConfig cfg;
+        cfg.sample_rate = kRate;
+        cfg.channels = 1;
+        cfg.enable_compensation = true;
+        cfg.max_comp_ppm = 2000.0;
+        cfg.deadband_ms = 2.0;
+        AvSyncController sync(cfg);
+        SyncedAudioOutput out;
+        out.pcm.reserve(kPeriod + 16);
+
+        const double nominal_step_ns = 20000000.0;
+        const double hw_wall_step_ns = nominal_step_ns / (1.0 + true_drift_ppm * 1e-6);
+        const uint64_t t0 = 20000000000ULL;
+
+        const int16_t* initial_buf_ptr = nullptr;
+        size_t buf_reallocs = 0;
+        double drift_at_10s = 0.0;
+
+        for (int i = 0; i < 18000; ++i) {
+            // Deterministic pseudo-jitter +/-1.2 ms (simulates USB isochronous polling jitter)
+            const double jitter_ns = 1200000.0 * std::sin(static_cast<double>(i) * 0.73);
+            const uint64_t wall_ns =
+                t0 + static_cast<uint64_t>(std::llround(static_cast<double>(i + 1) * hw_wall_step_ns + jitter_ns));
+            sync.process_audio(sine.data(), kPeriod, wall_ns, false, &out);
+            if (i == 0) {
+                initial_buf_ptr = out.pcm.data();
+            } else if (out.pcm.data() != initial_buf_ptr) {
+                ++buf_reallocs;
+                initial_buf_ptr = out.pcm.data();
+            }
+            // Align video at 25 fps (every 2 audio frames = 40 ms)
+            if (i % 2 == 0) {
+                double vid_off_ms = 0.0;
+                uint64_t vpts = sync.align_video_pts(wall_ns, &vid_off_ms);
+                assert(vpts > 0);
+                assert(std::fabs(vid_off_ms) < 40.0);
+            }
+            if (i == 499) {
+                drift_at_10s = sync.stats().drift_ppm;
+            }
+            assert(out.resample_ratio >= 0.998 - 1e-9 && out.resample_ratio <= 1.002 + 1e-9);
+        }
+
+        const AvSyncStats st = sync.stats();
+        assert(std::fabs(drift_at_10s - true_drift_ppm) < 15.0);
+        assert(st.max_abs_offset_ms < 10.0);
+        assert(std::fabs(st.av_sync_offset_ms) < 5.0);
+        assert(st.audio_pts_regressions == 0);
+        assert(st.video_pts_regressions == 0);
+        assert(buf_reallocs == 0);
+    }
+
+    // 3. 40 ms phase disturbance pull-in (<= 25 s to < 5 ms) + silence fallback continuity
+    {
+        AvSyncConfig cfg;
+        cfg.sample_rate = kRate;
+        cfg.channels = 1;
+        cfg.enable_compensation = true;
+        cfg.max_comp_ppm = 2000.0;
+        cfg.deadband_ms = 2.0;
+        AvSyncController sync(cfg);
+        SyncedAudioOutput out;
+        uint64_t wall_ns = 30000000000ULL;
+
+        // Warmup 2 s
+        for (int i = 0; i < 100; ++i) {
+            wall_ns += 20000000ULL;
+            sync.process_audio(sine.data(), kPeriod, wall_ns, false, &out);
+        }
+
+        // Inject 40 ms wall-clock phase disturbance (simulating abrupt capture/replug offset)
+        wall_ns += 40000000ULL;
+        int frames_to_converge = -1;
+        for (int i = 0; i < 1250; ++i) { // up to 25 s
+            wall_ns += 20000000ULL;
+            sync.process_audio(sine.data(), kPeriod, wall_ns, false, &out);
+            assert(out.resample_ratio >= 0.998 - 1e-9 && out.resample_ratio <= 1.002 + 1e-9);
+            if (frames_to_converge < 0 && std::fabs(out.av_sync_offset_ms) < 5.0) {
+                frames_to_converge = i + 1;
+            }
+        }
+        assert(frames_to_converge > 0 && frames_to_converge <= 1250);
+
+        // Silence fallback 2 s -> resume hardware PCM: no PTS regressions, bounded offset
+        std::vector<int16_t> zeros(kPeriod, 0);
+        for (int i = 0; i < 100; ++i) {
+            wall_ns += 20000000ULL;
+            sync.process_audio(zeros.data(), kPeriod, wall_ns, true, &out);
+        }
+        assert(sync.stats().in_silence_hold);
+        for (int i = 0; i < 100; ++i) {
+            wall_ns += 20000000ULL;
+            sync.process_audio(sine.data(), kPeriod, wall_ns, false, &out);
+        }
+        const AvSyncStats st = sync.stats();
+        assert(!st.in_silence_hold);
+        assert(st.audio_pts_regressions == 0);
+        assert(st.video_pts_regressions == 0);
+        assert(std::fabs(st.av_sync_offset_ms) < 5.0);
+        std::printf("[PASS] AvSyncController +/-200ppm 6-min drift (<10ms), 40ms pull-in (%d frames=%.2fs) & silence continuity\n",
+                    frames_to_converge, static_cast<double>(frames_to_converge) * 0.02);
+    }
+}
+
+void test_async_recorder_dual_track_prerecord_splice() {
+    const std::string dir = "/tmp/rk3576_av_splice_test_" + std::to_string(getpid());
+    std::filesystem::remove_all(dir);
+
+    EdgeVisionConfig cfg;
+    cfg.enable_prerecord = true;
+    cfg.enable_audio = true;
+    cfg.record_dir = dir;
+    cfg.record_format = RecordFormat::FMP4;
+    cfg.record_pool_files = 4;
+    cfg.record_queue_capacity = 256;
+    cfg.prerecord_seconds = 2;
+    cfg.postrecord_seconds = 1;
+    cfg.active_fps = 25;
+    cfg.audio_sample_rate = 16000;
+    cfg.audio_channels = 1;
+    cfg.audio_period_frames = 320;
+
+    AsyncRecorder rec(cfg);
+    assert(rec.start());
+
+    const uint64_t t0 = 50000000000ULL;
+    // Push one audio packet BEFORE the first video IDR to verify negative-PTS guard
+    {
+        EncodedPacket early_audio;
+        early_audio.pts_mono_ns = t0 - 20000000ULL;
+        early_audio.is_audio = true;
+        early_audio.data.assign(320 * sizeof(int16_t), 0);
+        assert(rec.enqueue_nonblocking(std::move(early_audio)));
+    }
+
+    // Push 1.6 s of interleaved video (25 fps, 40 ms) + audio (50 Hz, 20 ms) into pre-record ring
+    for (int step = 0; step < 80; ++step) {
+        const uint64_t pts_ns = t0 + static_cast<uint64_t>(step) * 20000000ULL;
+        if (step % 2 == 0) {
+            const int vidx = step / 2;
+            EncodedPacket vpkt;
+            vpkt.pts_mono_ns = pts_ns;
+            vpkt.is_audio = false;
+            vpkt.is_idr = (vidx % 25 == 0);
+            vpkt.data.assign(vpkt.is_idr ? 1024 : 256, static_cast<uint8_t>(vidx & 0xFF));
+            assert(rec.enqueue_nonblocking(std::move(vpkt)));
+        }
+        EncodedPacket apkt;
+        apkt.pts_mono_ns = pts_ns;
+        apkt.is_audio = true;
+        apkt.data.assign(320 * sizeof(int16_t), 0);
+        assert(rec.enqueue_nonblocking(std::move(apkt)));
+    }
+
+    // Trigger alarm and push 1.2 s of live post-splice video + audio
+    rec.on_alarm_trigger(1, 0);
+    for (int step = 80; step < 140; ++step) {
+        const uint64_t pts_ns = t0 + static_cast<uint64_t>(step) * 20000000ULL;
+        if (step % 2 == 0) {
+            const int vidx = step / 2;
+            EncodedPacket vpkt;
+            vpkt.pts_mono_ns = pts_ns;
+            vpkt.is_audio = false;
+            vpkt.is_idr = (vidx % 25 == 0);
+            vpkt.data.assign(vpkt.is_idr ? 1024 : 256, static_cast<uint8_t>(vidx & 0xFF));
+            assert(rec.enqueue_nonblocking(std::move(vpkt)));
+        }
+        EncodedPacket apkt;
+        apkt.pts_mono_ns = pts_ns;
+        apkt.is_audio = true;
+        apkt.data.assign(320 * sizeof(int16_t), 0);
+        assert(rec.enqueue_nonblocking(std::move(apkt)));
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    // Stop drains tail & finalizes cleanly via dual fsync
+    rec.stop();
+    const RecorderStats st = rec.stats();
+    assert(st.files_committed >= 1);
+    assert(st.mux_err_cnt == 0);
+    assert(st.fsync_err_cnt == 0);
+    assert(st.video_frames_written >= 60);
+    assert(st.audio_frames_written >= 120);
+    assert(st.audio_packets_muxed >= 1);
+    assert(st.video_pts_regressions == 0);
+    assert(st.audio_pts_regressions == 0);
+    assert(st.max_splice_jump_ms < 20.0);
+    assert(std::fabs(st.last_session_av_offset_ms) < 40.0);
+
+    std::filesystem::remove_all(dir);
+    std::printf("[PASS] AsyncRecorder dual-track pre-record splice (v=%lu a=%lu a_pkt=%lu splice_jump=%.2fms av_off=%.2fms)\n",
+                static_cast<unsigned long>(st.video_frames_written),
+                static_cast<unsigned long>(st.audio_frames_written),
+                static_cast<unsigned long>(st.audio_packets_muxed),
+                st.max_splice_jump_ms,
+                st.last_session_av_offset_ms);
+}
+
+void test_audio_jitter_buffer_state_machine_and_wrap() {
+    AudioJitterConfig cfg;
+    cfg.sample_rate = 16000;
+    cfg.channels = 1;
+    cfg.frame_samples = 320;
+    cfg.min_depth_frames = 2;
+    cfg.initial_depth_frames = 3;
+    cfg.max_depth_frames = 12;
+    cfg.reorder_window_frames = 16;
+    cfg.enable_plc = true;
+    cfg.max_plc_frames = 3;
+    cfg.fade_samples = 64;
+
+    AudioJitterBuffer jb(cfg);
+    // Inactive default semantics: must report 0.0f jitter/loss so local pipeline isn't polluted.
+    {
+        const AudioJitterStats st0 = jb.stats();
+        assert(!st0.active);
+        assert(st0.audio_udp_jitter_ms == 0.0f);
+        assert(st0.audio_udp_loss_pct == 0.0f);
+    }
+
+    auto make_pcm = [](int16_t val) {
+        return std::vector<int16_t>(320, val);
+    };
+    AudioJitterOutput out;
+    out.pcm.reserve(320);
+
+    // 16-bit sequence wrap-around: 65533, 65534, 65535, 0, 1, 2
+    // Inject duplicate (65534) and in-window out-of-order (1 before 0).
+    uint64_t t = 1000000000ULL;
+    const uint64_t kFrameNs = 20000000ULL;
+    auto push_seq = [&](uint16_t seq, int16_t amp, uint64_t arr_ns) {
+        auto pcm = make_pcm(amp);
+        AudioJitterPacket p;
+        p.seq = seq;
+        p.arrival_mono_ns = arr_ns;
+        p.sender_ts_ns = arr_ns;
+        p.pcm = pcm.data();
+        p.frame_samples = 320;
+        return jb.push(p);
+    };
+
+    assert(push_seq(65533, 1000, t + 0 * kFrameNs) == AudioJitterStatus::OK);
+    assert(push_seq(65534, 2000, t + 1 * kFrameNs) == AudioJitterStatus::OK);
+    assert(push_seq(65534, 2000, t + 1 * kFrameNs) == AudioJitterStatus::DUPLICATE);
+    // Not primed yet (2 < 3)
+    assert(!jb.pop(t + 1 * kFrameNs, &out));
+    assert(push_seq(65535, 3000, t + 2 * kFrameNs) == AudioJitterStatus::OK);
+    assert(push_seq(1, 5000, t + 4 * kFrameNs) == AudioJitterStatus::OK);
+    assert(push_seq(0, 4000, t + 3 * kFrameNs) == AudioJitterStatus::OK); // Reordered in window!
+    assert(push_seq(2, 6000, t + 5 * kFrameNs) == AudioJitterStatus::OK);
+
+    uint64_t prev_pts = 0;
+    const int16_t expected_amps[] = {1000, 2000, 3000, 4000, 5000, 6000};
+    const uint16_t expected_seqs[] = {65533, 65534, 65535, 0, 1, 2};
+    for (size_t i = 0; i < 6; ++i) {
+        assert(jb.pop(t + (i + 3) * kFrameNs, &out));
+        assert(out.seq == expected_seqs[i]);
+        assert(!out.is_concealed);
+        assert(out.pcm[0] == expected_amps[i]);
+        if (prev_pts > 0) assert(out.pts_mono_ns > prev_pts);
+        prev_pts = out.pts_mono_ns;
+    }
+
+    // Late packet behind playout_seq_ (now expecting 3) must be dropped & counted.
+    assert(push_seq(1, 9999, t + 9 * kFrameNs) == AudioJitterStatus::LATE);
+
+    // Trigger 5 consecutive lost frames (3..7): PLC fade-out -> attenuated -> pure silence.
+    for (int i = 0; i < 5; ++i) {
+        assert(jb.pop(t + (10 + i) * kFrameNs, &out));
+        assert(out.is_concealed);
+        assert(out.pts_mono_ns > prev_pts);
+        prev_pts = out.pts_mono_ns;
+        if (i < 3) {
+            assert(!out.is_silence); // PLC attenuated decay
+        } else {
+            assert(out.is_silence);
+            assert(out.pcm[0] == 0);
+        }
+    }
+
+    // Recovery packet (seq 8): short-window fade-in must ramp from < full amplitude to full amplitude.
+    assert(push_seq(8, 10000, t + 15 * kFrameNs) == AudioJitterStatus::OK);
+    assert(jb.pop(t + 16 * kFrameNs, &out));
+    assert(!out.is_concealed);
+    assert(out.pcm[0] > 0 && out.pcm[0] < 10000);
+    assert(out.pcm[319] == 10000);
+    assert(out.pts_mono_ns > prev_pts);
+
+    // Extreme sequence jump must resync cleanly instead of wedging window.
+    assert(push_seq(10000, 7777, t + 20 * kFrameNs) == AudioJitterStatus::RESYNC);
+
+    const AudioJitterStats st = jb.stats();
+    assert(st.active);
+    assert(st.packets_duplicate == 1);
+    assert(st.packets_reordered == 1);
+    assert(st.packets_late == 1);
+    assert(st.plc_frames == 3);
+    assert(st.silence_frames == 2);
+    assert(st.resync_count == 1);
+    assert(st.pts_regressions == 0);
+    assert(st.pcm_buffer_reallocs == 0);
+    std::printf("[PASS] AudioJitterBuffer wrap/dup/reorder/late/PLC-fade/resync/inactive-semantics\n");
+}
+
+void test_audio_jitter_buffer_adaptive_watermark_and_mt() {
+    AudioJitterConfig cfg;
+    cfg.sample_rate = 16000;
+    cfg.channels = 1;
+    cfg.frame_samples = 320;
+    cfg.min_depth_frames = 2;
+    cfg.initial_depth_frames = 2;
+    cfg.max_depth_frames = 12;
+    cfg.reorder_window_frames = 16;
+    cfg.shrink_stable_frames = 50; // 1.0 s stable window for fast deterministic test
+
+    AudioJitterBuffer jb(cfg);
+    std::vector<int16_t> pcm(320, 4096);
+    AudioJitterOutput out;
+    out.pcm.reserve(320);
+
+    const uint64_t kFrameNs = 20000000ULL;
+    uint16_t seq = 0;
+    uint64_t send_ns = kFrameNs;
+
+    // 1) Inject +/-40 ms jitter burst for 100 frames (2 s <= 5 s): watermark must grow quickly.
+    for (int i = 0; i < 100; ++i) {
+        const int64_t jit_ns = ((i % 2) == 0) ? 40000000LL : -40000000LL;
+        AudioJitterPacket p;
+        p.seq = seq++;
+        p.sender_ts_ns = send_ns;
+        p.arrival_mono_ns = static_cast<uint64_t>(static_cast<int64_t>(send_ns) + jit_ns);
+        p.pcm = pcm.data();
+        p.frame_samples = 320;
+        jb.push(p);
+        jb.pop(send_ns, &out);
+        send_ns += kFrameNs;
+    }
+    const AudioJitterStats st_peak = jb.stats();
+    assert(st_peak.depth_grows >= 1);
+    assert(st_peak.target_depth_frames > cfg.initial_depth_frames);
+    assert(st_peak.audio_udp_jitter_ms > 15.0f);
+
+    // 2) Return to clean pacing: watermark must smoothly shrink back down.
+    for (int i = 0; i < 250; ++i) {
+        AudioJitterPacket p;
+        p.seq = seq++;
+        p.sender_ts_ns = send_ns;
+        p.arrival_mono_ns = send_ns;
+        p.pcm = pcm.data();
+        p.frame_samples = 320;
+        jb.push(p);
+        jb.pop(send_ns, &out);
+        send_ns += kFrameNs;
+    }
+    const AudioJitterStats st_rec = jb.stats();
+    assert(st_rec.depth_shrinks >= 1);
+    assert(st_rec.target_depth_frames < st_peak.target_depth_frames);
+    assert(st_rec.pts_regressions == 0);
+    assert(st_rec.pcm_buffer_reallocs == 0);
+
+    // 3) Multi-thread push/pop/stats stress for TSan verification.
+    jb.reset();
+    std::atomic<bool> done{false};
+    std::thread producer([&]() {
+        for (uint16_t s = 0; s < 1000; ++s) {
+            AudioJitterPacket p;
+            p.seq = s;
+            p.sender_ts_ns = (static_cast<uint64_t>(s) + 1ULL) * kFrameNs;
+            p.arrival_mono_ns = p.sender_ts_ns + ((s % 5 == 0) ? 10000000ULL : 0ULL);
+            p.pcm = pcm.data();
+            p.frame_samples = 320;
+            jb.push(p);
+        }
+        done.store(true, std::memory_order_release);
+    });
+    std::thread consumer([&]() {
+        AudioJitterOutput local_out;
+        local_out.pcm.reserve(320);
+        uint64_t clk = kFrameNs;
+        while (!done.load(std::memory_order_acquire)) {
+            jb.pop(clk, &local_out);
+            clk += kFrameNs;
+        }
+        (void)jb.stats();
+    });
+    producer.join();
+    consumer.join();
+    const AudioJitterStats st_mt = jb.stats();
+    assert(st_mt.pts_regressions == 0);
+    assert(st_mt.pcm_buffer_reallocs == 0);
+    std::printf("[PASS] AudioJitterBuffer adaptive watermark (grow=%zu->%zu shrink=%zu) & MT TSan stress\n",
+                cfg.initial_depth_frames, st_peak.target_depth_frames, st_rec.target_depth_frames);
+}
+
 int main() {
     test_config_switches();
     test_dmabuf_refcount_and_no_cpu_write();
@@ -814,7 +1412,12 @@ int main() {
     test_roi_controller_clip_deadband_throttle_and_fallback();
     test_fsm_event_bitrate_and_decimator();
     test_async_recorder_pool_and_fdatasync();
-    test_audio_xrun_and_disconnect_degrade();
+    test_audio_device_name_matching();
+    test_audio_xrun_hotplug_silence_and_reconnect();
+    test_audio_jitter_buffer_state_machine_and_wrap();
+    test_audio_jitter_buffer_adaptive_watermark_and_mt();
+    test_av_sync_clock_drift_and_resampling();
+    test_async_recorder_dual_track_prerecord_splice();
     test_ipc_abi_mismatch_rejected();
     test_ipc_v2_lockfree_rings_and_reconnect();
     test_ipc_multithread_log_and_spmc_stress();

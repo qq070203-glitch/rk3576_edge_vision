@@ -76,11 +76,28 @@ struct EdgeVisionConfig {
     int prerecord_seconds = 5;
     int postrecord_seconds = 10;
 
-    // Isolated ALSA USB audio settings
-    std::string alsa_device = "default";
+    // Isolated ALSA USB audio settings (Step 4.1: dynamic match by name + XRUN/hotplug self-healing)
+    std::string alsa_device = "auto";               // "auto" (match alsa_device_name), "name:<substr>", or explicit ALSA PCM
+    std::string alsa_device_name = "KT USB Audio";  // Target USB soundcard name for dynamic match
     uint32_t audio_sample_rate = 16000;
     uint32_t audio_channels = 1;
-    uint32_t audio_period_frames = 320;
+    uint32_t audio_period_frames = 320;             // 20 ms @ 16 kHz
+    uint32_t audio_buffer_frames = 1280;            // 80 ms (4 periods) @ 16 kHz
+    uint32_t audio_reconnect_interval_ms = 250;     // Auto-reconnect poll interval after USB unplug
+
+    // Clock Drift A/V sync settings (Step 4.2: audio-master clock + smooth resampling)
+    bool av_sync_enable_compensation = true;
+    float av_sync_max_comp_ppm = 2000.0f;
+    float av_sync_deadband_ms = 2.0f;
+
+    // Standalone audio UDP Jitter Buffer settings (Step 4.3)
+    size_t audio_jb_min_depth_frames = 2;
+    size_t audio_jb_initial_depth_frames = 3;
+    size_t audio_jb_max_depth_frames = 12;
+    size_t audio_jb_reorder_window_frames = 16;
+    bool audio_jb_enable_plc = true;
+    uint32_t audio_jb_max_plc_frames = 3;
+    uint32_t audio_jb_fade_samples = 64;
 
     // Shared memory IPC settings
     std::string shm_name = "/rk3576_edge_ipc_v1";
@@ -95,6 +112,8 @@ struct EdgeVisionConfig {
     std::string dump_stream_path;
     // Optional deterministic alarm injection at N seconds after start (--trigger-alarm-sec)
     int trigger_alarm_sec = 0;
+    // Optional A/V sync telemetry CSV output path (--av-sync-csv)
+    std::string av_sync_csv_path;
 
     static EdgeVisionConfig load_from_file(const std::string& path, bool* ok = nullptr);
     void sanitize();
