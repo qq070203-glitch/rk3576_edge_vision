@@ -85,6 +85,11 @@ struct EdgeVisionConfig {
     uint32_t audio_buffer_frames = 1280;            // 80 ms (4 periods) @ 16 kHz
     uint32_t audio_reconnect_interval_ms = 250;     // Auto-reconnect poll interval after USB unplug
 
+    // Clock Drift A/V sync settings (Step 4.2: audio-master clock + smooth resampling)
+    bool av_sync_enable_compensation = true;
+    float av_sync_max_comp_ppm = 2000.0f;
+    float av_sync_deadband_ms = 2.0f;
+
     // Shared memory IPC settings
     std::string shm_name = "/rk3576_edge_ipc_v1";
 
@@ -98,6 +103,8 @@ struct EdgeVisionConfig {
     std::string dump_stream_path;
     // Optional deterministic alarm injection at N seconds after start (--trigger-alarm-sec)
     int trigger_alarm_sec = 0;
+    // Optional A/V sync telemetry CSV output path (--av-sync-csv)
+    std::string av_sync_csv_path;
 
     static EdgeVisionConfig load_from_file(const std::string& path, bool* ok = nullptr);
     void sanitize();

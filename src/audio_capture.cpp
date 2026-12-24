@@ -267,6 +267,7 @@ AudioStats AudioCapture::stats() const {
     st.last_reconnect_ms = last_reconnect_ms_.load(std::memory_order_relaxed);
     st.pts_regressions = pts_regressions_.load(std::memory_order_relaxed);
     st.max_pts_gap_ms = max_pts_gap_ms_.load(std::memory_order_relaxed);
+    st.pcm_buffer_reallocs = pcm_buffer_reallocs_.load(std::memory_order_relaxed);
 
     std::lock_guard<std::mutex> lk(meta_mtx_);
     st.backend_name = backend_name_;
@@ -323,14 +324,19 @@ uint64_t AudioCapture::next_monotonic_pts() {
 }
 
 void AudioCapture::emit_silence_frame() {
-    AudioFrame silence;
-    silence.pts_mono_ns = next_monotonic_pts();
-    silence.sample_rate = sample_rate_;
-    silence.channels = channels_;
-    silence.is_silence = true;
-    silence.pcm.assign(static_cast<size_t>(period_frames_) * channels_, 0);
+    const size_t target_samples = static_cast<size_t>(period_frames_) * channels_;
+    const int16_t* prev_ptr = reusable_frame_.pcm.data();
+    const bool had_cap = reusable_frame_.pcm.capacity() > 0;
+    reusable_frame_.pts_mono_ns = next_monotonic_pts();
+    reusable_frame_.sample_rate = sample_rate_;
+    reusable_frame_.channels = channels_;
+    reusable_frame_.is_silence = true;
+    reusable_frame_.pcm.assign(target_samples, 0);
+    if (had_cap && reusable_frame_.pcm.data() != prev_ptr) {
+        pcm_buffer_reallocs_.fetch_add(1, std::memory_order_relaxed);
+    }
     silence_frames_.fetch_add(1, std::memory_order_relaxed);
-    if (cb_) cb_(silence);
+    if (cb_) cb_(reusable_frame_);
 }
 
 void AudioCapture::interruptible_sleep_ms(uint32_t ms) {
@@ -388,6 +394,8 @@ void AudioCapture::capture_loop() {
     const uint32_t period_ms = std::max<uint32_t>(
         1U, static_cast<uint32_t>((static_cast<uint64_t>(period_frames_) * 1000ULL) /
                                   std::max<uint32_t>(1U, sample_rate_)));
+    // Pre-allocate reusable PCM frame buffer once to eliminate 50 Hz per-frame heap allocations.
+    reusable_frame_.pcm.reserve(static_cast<size_t>(period_frames_) * std::max<uint32_t>(1U, channels_));
 
     if (!backend_) {
         std::fprintf(stderr,
@@ -436,7 +444,11 @@ void AudioCapture::capture_loop() {
         consecutive_errors = 0;
         active_dev = resolved_dev;
         if (actual.period_frames > 0 && actual.period_frames != period_frames_) {
-            buf.assign(static_cast<size_t>(actual.period_frames) * actual.channels, 0);
+            const size_t new_samples = static_cast<size_t>(actual.period_frames) * actual.channels;
+            buf.assign(new_samples, 0);
+            if (reusable_frame_.pcm.capacity() < new_samples) {
+                reusable_frame_.pcm.reserve(new_samples);
+            }
         }
 
         {
@@ -556,14 +568,19 @@ void AudioCapture::capture_loop() {
             pcm_frames_.fetch_add(1, std::memory_order_relaxed);
             uint64_t pts = next_monotonic_pts();
             if (cb_) {
-                AudioFrame af;
-                af.pts_mono_ns = pts;
-                af.sample_rate = sample_rate_;
-                af.channels = channels_;
-                af.is_silence = false;
-                af.pcm.assign(buf.begin(),
-                              buf.begin() + static_cast<ptrdiff_t>(n * static_cast<int>(channels_)));
-                cb_(af);
+                const int16_t* prev_ptr = reusable_frame_.pcm.data();
+                const bool had_cap = reusable_frame_.pcm.capacity() > 0;
+                reusable_frame_.pts_mono_ns = pts;
+                reusable_frame_.sample_rate = sample_rate_;
+                reusable_frame_.channels = channels_;
+                reusable_frame_.is_silence = false;
+                reusable_frame_.pcm.assign(
+                    buf.begin(),
+                    buf.begin() + static_cast<ptrdiff_t>(n * static_cast<int>(channels_)));
+                if (had_cap && reusable_frame_.pcm.data() != prev_ptr) {
+                    pcm_buffer_reallocs_.fetch_add(1, std::memory_order_relaxed);
+                }
+                cb_(reusable_frame_);
             }
             continue;
         }

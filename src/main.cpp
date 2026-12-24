@@ -26,6 +26,7 @@ int main(int argc, char** argv) {
     std::string record_format_override;
     std::string alsa_device_override;
     std::string alsa_name_override;
+    std::string av_sync_csv_override;
     int npu_enable_override = -1;
     int roi_enable_override = -1;
     int prerecord_enable_override = -1;
@@ -75,6 +76,8 @@ int main(int argc, char** argv) {
             record_format_override = argv[++i];
         } else if (arg == "--trigger-alarm-sec" && i + 1 < argc) {
             trigger_alarm_sec = std::atoi(argv[++i]);
+        } else if (arg == "--av-sync-csv" && i + 1 < argc) {
+            av_sync_csv_override = argv[++i];
         } else if (arg == "--rtsp-port" && i + 1 < argc) {
             rtsp_port_override = std::atoi(argv[++i]);
         } else if (arg == "--duration" && i + 1 < argc) {
@@ -146,6 +149,9 @@ int main(int argc, char** argv) {
     }
     if (trigger_alarm_sec > 0) {
         cfg.trigger_alarm_sec = trigger_alarm_sec;
+    }
+    if (!av_sync_csv_override.empty()) {
+        cfg.av_sync_csv_path = av_sync_csv_override;
     }
     if (rtsp_port_override == 0) {
         cfg.enable_rtsp = false;

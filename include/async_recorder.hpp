@@ -38,6 +38,15 @@ struct RecorderStats {
     uint32_t active_segment_idx = 0;
     bool ffmpeg_active = false;
     bool recording_active = false;
+    bool audio_track_active = false;
+    uint64_t video_frames_written = 0;
+    uint64_t audio_frames_written = 0;
+    uint64_t audio_packets_muxed = 0;
+    uint64_t video_pts_regressions = 0;
+    uint64_t audio_pts_regressions = 0;
+    uint64_t pre_base_audio_dropped = 0;
+    double max_splice_jump_ms = 0.0;
+    double last_session_av_offset_ms = 0.0;
 };
 
 // IDR-aligned in-memory circular pre-record buffer (default 5 seconds).
@@ -120,6 +129,10 @@ private:
     bool open_mux_session(MuxSession& sess, uint64_t event_id, uint32_t seq_idx,
                           const EncodedPacket* first_video_pkt);
     bool write_mux_packet(MuxSession& sess, const EncodedPacket& pkt);
+    bool encode_and_mux_audio_frame(MuxSession& sess, const int16_t* samples,
+                                    int nb_samples, int64_t pts_samples);
+    void flush_audio_encoder(MuxSession& sess);
+    void release_mux_resources(MuxSession& sess);
     bool finalize_mux_session(MuxSession& sess);
     void abort_mux_session(MuxSession& sess);
 
@@ -140,6 +153,10 @@ private:
     int width_ = 1920;
     int height_ = 1080;
     int fps_ = 25;
+    bool audio_enabled_ = true;
+    uint32_t audio_sample_rate_ = 16000;
+    uint32_t audio_channels_ = 1;
+    uint32_t audio_period_frames_ = 320;
     std::vector<uint8_t> codec_header_;
     std::string last_committed_file_;
 
@@ -166,6 +183,15 @@ private:
     std::atomic<uint32_t> last_write_ms_{0};
     std::atomic<uint32_t> max_write_ms_{0};
     std::atomic<uint32_t> active_segment_idx_{0};
+    std::atomic<bool> audio_track_active_{false};
+    std::atomic<uint64_t> video_frames_written_{0};
+    std::atomic<uint64_t> audio_frames_written_{0};
+    std::atomic<uint64_t> audio_packets_muxed_{0};
+    std::atomic<uint64_t> video_pts_regressions_{0};
+    std::atomic<uint64_t> audio_pts_regressions_{0};
+    std::atomic<uint64_t> pre_base_audio_dropped_{0};
+    std::atomic<uint64_t> max_splice_jump_us_{0};
+    std::atomic<int64_t> last_session_av_offset_us_{0};
 };
 
 } // namespace edge_vision

@@ -49,6 +49,7 @@ add_library(edge_vision_core STATIC
     src/roi_fsm.cpp
     src/async_recorder.cpp
     src/audio_capture.cpp
+    src/av_sync.cpp
     src/ipc_client.cpp
     src/pipeline.cpp
 )

@@ -1,5 +1,6 @@
 #include "async_recorder.hpp"
 #include "audio_capture.hpp"
+#include "av_sync.hpp"
 #include "config.hpp"
 #include "dmabuf_frame.hpp"
 #include "ipc_client.hpp"
@@ -559,6 +560,7 @@ void test_audio_xrun_hotplug_silence_and_reconnect() {
     assert(st.pcm_frames >= 3);
     assert(st.silence_frames >= 5);
     assert(st.pts_regressions == 0);
+    assert(st.pcm_buffer_reallocs == 0);
     assert(st.resolved_device == "plughw:4,0");
     assert(st.matched_card_driver == "USB-Audio");
 
@@ -966,6 +968,242 @@ void test_roi_controller_clip_deadband_throttle_and_fallback() {
     std::printf("[PASS] RoiController mapping/clip, deadband/interval throttle, err_cnt & stale/empty clear\n");
 }
 
+void test_av_sync_clock_drift_and_resampling() {
+    constexpr uint32_t kRate = 16000;
+    constexpr size_t kPeriod = 320; // 20 ms
+    std::vector<int16_t> sine(kPeriod);
+    for (size_t i = 0; i < kPeriod; ++i) {
+        sine[i] = static_cast<int16_t>(12000.0 * std::sin(2.0 * 3.14159265358979 * 440.0 * static_cast<double>(i) / kRate));
+    }
+
+    // 1. Uncompensated baseline (+200 ppm crystal drift over 6 min = 18000 frames -> ~72 ms drift > 40 ms)
+    {
+        AvSyncConfig cfg;
+        cfg.sample_rate = kRate;
+        cfg.channels = 1;
+        cfg.enable_compensation = false;
+        AvSyncController sync(cfg);
+        SyncedAudioOutput out;
+
+        const double true_drift_ppm = 200.0;
+        const double nominal_step_ns = 20000000.0;
+        const double hw_wall_step_ns = nominal_step_ns / (1.0 + true_drift_ppm * 1e-6);
+        const uint64_t t0 = 10000000000ULL;
+
+        double drift_at_10s = 0.0;
+        for (int i = 0; i < 18000; ++i) {
+            const uint64_t wall_ns = t0 + static_cast<uint64_t>(std::llround(static_cast<double>(i + 1) * hw_wall_step_ns));
+            sync.process_audio(sine.data(), kPeriod, wall_ns, false, &out);
+            if (i == 499) { // 10 s
+                drift_at_10s = sync.stats().drift_ppm;
+            }
+        }
+        const AvSyncStats st = sync.stats();
+        assert(std::fabs(drift_at_10s - true_drift_ppm) < 15.0);
+        assert(st.max_abs_offset_ms > 50.0); // Proves uncompensated crystal drift breaks 40 ms bound
+        assert(st.audio_pts_regressions == 0);
+    }
+
+    // 2. Compensated +200 ppm & -200 ppm crystal drift with +/-1.5 ms USB polling jitter over 6 min
+    for (double true_drift_ppm : {200.0, -200.0}) {
+        AvSyncConfig cfg;
+        cfg.sample_rate = kRate;
+        cfg.channels = 1;
+        cfg.enable_compensation = true;
+        cfg.max_comp_ppm = 2000.0;
+        cfg.deadband_ms = 2.0;
+        AvSyncController sync(cfg);
+        SyncedAudioOutput out;
+        out.pcm.reserve(kPeriod + 16);
+
+        const double nominal_step_ns = 20000000.0;
+        const double hw_wall_step_ns = nominal_step_ns / (1.0 + true_drift_ppm * 1e-6);
+        const uint64_t t0 = 20000000000ULL;
+
+        const int16_t* initial_buf_ptr = nullptr;
+        size_t buf_reallocs = 0;
+        double drift_at_10s = 0.0;
+
+        for (int i = 0; i < 18000; ++i) {
+            // Deterministic pseudo-jitter +/-1.2 ms (simulates USB isochronous polling jitter)
+            const double jitter_ns = 1200000.0 * std::sin(static_cast<double>(i) * 0.73);
+            const uint64_t wall_ns =
+                t0 + static_cast<uint64_t>(std::llround(static_cast<double>(i + 1) * hw_wall_step_ns + jitter_ns));
+            sync.process_audio(sine.data(), kPeriod, wall_ns, false, &out);
+            if (i == 0) {
+                initial_buf_ptr = out.pcm.data();
+            } else if (out.pcm.data() != initial_buf_ptr) {
+                ++buf_reallocs;
+                initial_buf_ptr = out.pcm.data();
+            }
+            // Align video at 25 fps (every 2 audio frames = 40 ms)
+            if (i % 2 == 0) {
+                double vid_off_ms = 0.0;
+                uint64_t vpts = sync.align_video_pts(wall_ns, &vid_off_ms);
+                assert(vpts > 0);
+                assert(std::fabs(vid_off_ms) < 40.0);
+            }
+            if (i == 499) {
+                drift_at_10s = sync.stats().drift_ppm;
+            }
+            assert(out.resample_ratio >= 0.998 - 1e-9 && out.resample_ratio <= 1.002 + 1e-9);
+        }
+
+        const AvSyncStats st = sync.stats();
+        assert(std::fabs(drift_at_10s - true_drift_ppm) < 15.0);
+        assert(st.max_abs_offset_ms < 10.0);
+        assert(std::fabs(st.av_sync_offset_ms) < 5.0);
+        assert(st.audio_pts_regressions == 0);
+        assert(st.video_pts_regressions == 0);
+        assert(buf_reallocs == 0);
+    }
+
+    // 3. 40 ms phase disturbance pull-in (<= 25 s to < 5 ms) + silence fallback continuity
+    {
+        AvSyncConfig cfg;
+        cfg.sample_rate = kRate;
+        cfg.channels = 1;
+        cfg.enable_compensation = true;
+        cfg.max_comp_ppm = 2000.0;
+        cfg.deadband_ms = 2.0;
+        AvSyncController sync(cfg);
+        SyncedAudioOutput out;
+        uint64_t wall_ns = 30000000000ULL;
+
+        // Warmup 2 s
+        for (int i = 0; i < 100; ++i) {
+            wall_ns += 20000000ULL;
+            sync.process_audio(sine.data(), kPeriod, wall_ns, false, &out);
+        }
+
+        // Inject 40 ms wall-clock phase disturbance (simulating abrupt capture/replug offset)
+        wall_ns += 40000000ULL;
+        int frames_to_converge = -1;
+        for (int i = 0; i < 1250; ++i) { // up to 25 s
+            wall_ns += 20000000ULL;
+            sync.process_audio(sine.data(), kPeriod, wall_ns, false, &out);
+            assert(out.resample_ratio >= 0.998 - 1e-9 && out.resample_ratio <= 1.002 + 1e-9);
+            if (frames_to_converge < 0 && std::fabs(out.av_sync_offset_ms) < 5.0) {
+                frames_to_converge = i + 1;
+            }
+        }
+        assert(frames_to_converge > 0 && frames_to_converge <= 1250);
+
+        // Silence fallback 2 s -> resume hardware PCM: no PTS regressions, bounded offset
+        std::vector<int16_t> zeros(kPeriod, 0);
+        for (int i = 0; i < 100; ++i) {
+            wall_ns += 20000000ULL;
+            sync.process_audio(zeros.data(), kPeriod, wall_ns, true, &out);
+        }
+        assert(sync.stats().in_silence_hold);
+        for (int i = 0; i < 100; ++i) {
+            wall_ns += 20000000ULL;
+            sync.process_audio(sine.data(), kPeriod, wall_ns, false, &out);
+        }
+        const AvSyncStats st = sync.stats();
+        assert(!st.in_silence_hold);
+        assert(st.audio_pts_regressions == 0);
+        assert(st.video_pts_regressions == 0);
+        assert(std::fabs(st.av_sync_offset_ms) < 5.0);
+        std::printf("[PASS] AvSyncController +/-200ppm 6-min drift (<10ms), 40ms pull-in (%d frames=%.2fs) & silence continuity\n",
+                    frames_to_converge, static_cast<double>(frames_to_converge) * 0.02);
+    }
+}
+
+void test_async_recorder_dual_track_prerecord_splice() {
+    const std::string dir = "/tmp/rk3576_av_splice_test_" + std::to_string(getpid());
+    std::filesystem::remove_all(dir);
+
+    EdgeVisionConfig cfg;
+    cfg.enable_prerecord = true;
+    cfg.enable_audio = true;
+    cfg.record_dir = dir;
+    cfg.record_format = RecordFormat::FMP4;
+    cfg.record_pool_files = 4;
+    cfg.record_queue_capacity = 256;
+    cfg.prerecord_seconds = 2;
+    cfg.postrecord_seconds = 1;
+    cfg.active_fps = 25;
+    cfg.audio_sample_rate = 16000;
+    cfg.audio_channels = 1;
+    cfg.audio_period_frames = 320;
+
+    AsyncRecorder rec(cfg);
+    assert(rec.start());
+
+    const uint64_t t0 = 50000000000ULL;
+    // Push one audio packet BEFORE the first video IDR to verify negative-PTS guard
+    {
+        EncodedPacket early_audio;
+        early_audio.pts_mono_ns = t0 - 20000000ULL;
+        early_audio.is_audio = true;
+        early_audio.data.assign(320 * sizeof(int16_t), 0);
+        assert(rec.enqueue_nonblocking(std::move(early_audio)));
+    }
+
+    // Push 1.6 s of interleaved video (25 fps, 40 ms) + audio (50 Hz, 20 ms) into pre-record ring
+    for (int step = 0; step < 80; ++step) {
+        const uint64_t pts_ns = t0 + static_cast<uint64_t>(step) * 20000000ULL;
+        if (step % 2 == 0) {
+            const int vidx = step / 2;
+            EncodedPacket vpkt;
+            vpkt.pts_mono_ns = pts_ns;
+            vpkt.is_audio = false;
+            vpkt.is_idr = (vidx % 25 == 0);
+            vpkt.data.assign(vpkt.is_idr ? 1024 : 256, static_cast<uint8_t>(vidx & 0xFF));
+            assert(rec.enqueue_nonblocking(std::move(vpkt)));
+        }
+        EncodedPacket apkt;
+        apkt.pts_mono_ns = pts_ns;
+        apkt.is_audio = true;
+        apkt.data.assign(320 * sizeof(int16_t), 0);
+        assert(rec.enqueue_nonblocking(std::move(apkt)));
+    }
+
+    // Trigger alarm and push 1.2 s of live post-splice video + audio
+    rec.on_alarm_trigger(1, 0);
+    for (int step = 80; step < 140; ++step) {
+        const uint64_t pts_ns = t0 + static_cast<uint64_t>(step) * 20000000ULL;
+        if (step % 2 == 0) {
+            const int vidx = step / 2;
+            EncodedPacket vpkt;
+            vpkt.pts_mono_ns = pts_ns;
+            vpkt.is_audio = false;
+            vpkt.is_idr = (vidx % 25 == 0);
+            vpkt.data.assign(vpkt.is_idr ? 1024 : 256, static_cast<uint8_t>(vidx & 0xFF));
+            assert(rec.enqueue_nonblocking(std::move(vpkt)));
+        }
+        EncodedPacket apkt;
+        apkt.pts_mono_ns = pts_ns;
+        apkt.is_audio = true;
+        apkt.data.assign(320 * sizeof(int16_t), 0);
+        assert(rec.enqueue_nonblocking(std::move(apkt)));
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    // Stop drains tail & finalizes cleanly via dual fsync
+    rec.stop();
+    const RecorderStats st = rec.stats();
+    assert(st.files_committed >= 1);
+    assert(st.mux_err_cnt == 0);
+    assert(st.fsync_err_cnt == 0);
+    assert(st.video_frames_written >= 60);
+    assert(st.audio_frames_written >= 120);
+    assert(st.audio_packets_muxed >= 1);
+    assert(st.video_pts_regressions == 0);
+    assert(st.audio_pts_regressions == 0);
+    assert(st.max_splice_jump_ms < 20.0);
+    assert(std::fabs(st.last_session_av_offset_ms) < 40.0);
+
+    std::filesystem::remove_all(dir);
+    std::printf("[PASS] AsyncRecorder dual-track pre-record splice (v=%lu a=%lu a_pkt=%lu splice_jump=%.2fms av_off=%.2fms)\n",
+                static_cast<unsigned long>(st.video_frames_written),
+                static_cast<unsigned long>(st.audio_frames_written),
+                static_cast<unsigned long>(st.audio_packets_muxed),
+                st.max_splice_jump_ms,
+                st.last_session_av_offset_ms);
+}
+
 int main() {
     test_config_switches();
     test_dmabuf_refcount_and_no_cpu_write();
@@ -979,6 +1217,8 @@ int main() {
     test_async_recorder_pool_and_fdatasync();
     test_audio_device_name_matching();
     test_audio_xrun_hotplug_silence_and_reconnect();
+    test_av_sync_clock_drift_and_resampling();
+    test_async_recorder_dual_track_prerecord_splice();
     test_ipc_abi_mismatch_rejected();
     test_ipc_v2_lockfree_rings_and_reconnect();
     test_ipc_multithread_log_and_spmc_stress();

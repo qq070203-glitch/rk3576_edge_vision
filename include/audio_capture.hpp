@@ -67,6 +67,7 @@ struct AudioStats {
     uint64_t last_reconnect_ms = 0;
     uint64_t pts_regressions = 0;
     uint64_t max_pts_gap_ms = 0;
+    uint64_t pcm_buffer_reallocs = 0;
 };
 
 // Normalizes ALSA card/device names (trim, collapse whitespace, ASCII lowercase)
@@ -153,8 +154,10 @@ private:
     std::atomic<uint64_t> last_reconnect_ms_{0};
     std::atomic<uint64_t> pts_regressions_{0};
     std::atomic<uint64_t> max_pts_gap_ms_{0};
+    std::atomic<uint64_t> pcm_buffer_reallocs_{0};
 
     uint64_t last_pts_ns_ = 0;
+    AudioFrame reusable_frame_;
 
     mutable std::mutex meta_mtx_;
     std::string backend_name_ = "none";
