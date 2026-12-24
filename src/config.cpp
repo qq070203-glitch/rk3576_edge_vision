@@ -48,6 +48,10 @@ void EdgeVisionConfig::sanitize() {
     if (idr_max_qp > 51) idr_max_qp = 51;
     if (idr_max_qp < idr_min_qp) idr_max_qp = idr_min_qp;
     if (roi_max_count < 1) roi_max_count = 1;
+    if (rknn_num_cores < 1) rknn_num_cores = 1;
+    if (rknn_num_cores > 2) rknn_num_cores = 2;
+    rknn_conf_thresh = std::clamp(rknn_conf_thresh, 0.01f, 0.99f);
+    rknn_nms_thresh = std::clamp(rknn_nms_thresh, 0.05f, 0.95f);
     if (roi_max_count > 8) roi_max_count = 8;
     roi_iou_merge_thresh = std::clamp(roi_iou_merge_thresh, 0.05f, 0.95f);
     if (roi_predict_frames < 0) roi_predict_frames = 0;
@@ -117,6 +121,10 @@ EdgeVisionConfig EdgeVisionConfig::load_from_file(const std::string& path, bool*
         else if (k == "avbr_enable") cfg.avbr_enable = parse_bool(v, false);
         else if (k == "intra_refresh_enable") cfg.intra_refresh_enable = parse_bool(v, false);
         else if (k == "roi_max_count") cfg.roi_max_count = std::stoi(v);
+        else if (k == "rknn_model_path") cfg.rknn_model_path = v;
+        else if (k == "rknn_num_cores") cfg.rknn_num_cores = std::stoi(v);
+        else if (k == "rknn_conf_thresh") cfg.rknn_conf_thresh = std::stof(v);
+        else if (k == "rknn_nms_thresh") cfg.rknn_nms_thresh = std::stof(v);
         else if (k == "roi_iou_merge_thresh") cfg.roi_iou_merge_thresh = std::stof(v);
         else if (k == "roi_qp_offset") cfg.roi_qp_offset = std::stoi(v);
         else if (k == "roi_predict_frames") cfg.roi_predict_frames = std::stoi(v);

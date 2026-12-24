@@ -95,7 +95,81 @@ void test_npu_mailbox_drop_old_keep_new() {
     assert(taken && taken->seq() == 3);
     taken.reset();
     assert(pool.free_count() == 6);
-    std::printf("[PASS] NPU single-slot drop-old/keep-new mailbox (in-lock release)\n");
+    std::printf("[PASS] NPU single-slot drop-old/keep-new mailbox (unlock-before-release)\n");
+}
+
+void test_dual_core_npu_pool_slow_consumer_and_stats() {
+    DmaBufPool pool(8, 1920, 1080);
+
+    // Simulate slow dual-core NPU (~30 ms per inference) vs fast producer (200 FPS, 5 ms/frame).
+    NpuWorker pool_worker(
+        /*enabled=*/true,
+        [](const DmaBufFrame& f) -> std::vector<DetectionBox> {
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            DetectionBox b;
+            b.x = 100.0f;
+            b.y = 120.0f;
+            b.w = 80.0f;
+            b.h = 160.0f;
+            b.score = 0.91f;
+            b.class_id = static_cast<int>(f.seq() % 5);
+            return {b};
+        },
+        /*num_cores=*/2);
+
+    pool_worker.start();
+
+    int64_t max_push_us = 0;
+    for (uint64_t seq = 1; seq <= 60; ++seq) {
+        auto frame = pool.acquire(seq, seq * 5000000ULL);
+        assert(frame);
+        auto t0 = std::chrono::steady_clock::now();
+        bool pushed = pool_worker.try_push(std::move(frame));
+        auto t1 = std::chrono::steady_clock::now();
+        assert(pushed);
+        int64_t push_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        if (push_us > max_push_us) max_push_us = push_us;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    // Wait briefly so in-flight inferences complete before snapshotting stats
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    NpuStats st = pool_worker.stats();
+    DetectionResult det = pool_worker.latest_detection();
+    pool_worker.stop();
+
+    // 1. Producer try_push must NEVER block waiting on 30 ms NPU inference
+    assert(max_push_us < 10000);
+    // 2. Single-slot overwrite dropped stale frames under slow consumer
+    assert(st.submitted_frames == 60);
+    assert(st.rknn_drop_cnt > 0);
+    assert(st.infer_ok_count > 0);
+    assert(st.infer_err_count == 0);
+    // 3. Both NPU worker cores participated
+    assert(st.active_cores == 2);
+    assert(st.core_infer_counts[0] > 0 && st.core_infer_counts[1] > 0);
+    // 4. Observable CLOCK_MONOTONIC metrics populated
+    assert(st.rknn_p99_ms >= 20.0f);
+    assert(st.rknn_in_fps > 0.0f);
+    // 5. Standardized DetectionResult populated for Step 2.2 ByteTrack
+    assert(det.frame_seq > 0 && det.pts_mono_ns == det.frame_seq * 5000000ULL);
+    assert(det.src_width == 1920 && det.src_height == 1080);
+    assert(det.core_id == 0 || det.core_id == 1);
+    assert(det.boxes.size() == 1);
+    // 6. Zero DMA-BUF / refcount leak after stop()
+    assert(pool.free_count() == pool.capacity());
+    assert(pool.total_acquired() == pool.total_reclaimed());
+    assert(pool.acquire_exhausted_count() == 0);
+
+    std::printf("[PASS] Dual-core NPU pool slow-consumer drop-old/keep-new, stats & zero-leak "
+                "(max_push_us=%ld ok=%lu drop=%lu c0=%lu c1=%lu fps=%.1f p99=%.1fms)\n",
+                static_cast<long>(max_push_us),
+                static_cast<unsigned long>(st.infer_ok_count),
+                static_cast<unsigned long>(st.rknn_drop_cnt),
+                static_cast<unsigned long>(st.core_infer_counts[0]),
+                static_cast<unsigned long>(st.core_infer_counts[1]),
+                st.rknn_in_fps,
+                st.rknn_p99_ms);
 }
 
 void test_roi_merge_cap_align_and_clear() {
@@ -495,6 +569,7 @@ int main() {
     test_dmabuf_refcount_and_no_cpu_write();
     test_dmabuf_custom_reclaimer_and_stride();
     test_npu_mailbox_drop_old_keep_new();
+    test_dual_core_npu_pool_slow_consumer_and_stats();
     test_roi_merge_cap_align_and_clear();
     test_fsm_event_bitrate_and_decimator();
     test_async_recorder_pool_and_fdatasync();

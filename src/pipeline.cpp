@@ -24,7 +24,13 @@ uint64_t mono_ns() {
 EdgeVisionPipeline::EdgeVisionPipeline(const EdgeVisionConfig& cfg)
     : cfg_(cfg),
       dmabuf_pool_(static_cast<size_t>(cfg.v4l2_buffer_count), cfg.width, cfg.height),
-      npu_worker_(cfg.enable_npu),
+      npu_worker_(NpuPoolConfig{
+          cfg.enable_npu,
+          cfg.rknn_num_cores,
+          cfg.rknn_model_path,
+          cfg.rknn_conf_thresh,
+          cfg.rknn_nms_thresh
+      }),
       roi_mgr_(cfg),
       fsm_(cfg),
       recorder_(cfg, nullptr), // In-process async disk pre-record (no SHM prerecord_ring)
@@ -134,7 +140,7 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     }
 
     std::string rga_ver;
-    rga_ok_ = use_v4l2_ && RgaPreprocessor::is_available(&rga_ver);
+    rga_ok_ = use_v4l2_ && !cfg_.enable_npu && RgaPreprocessor::is_available(&rga_ver);
     bool rga_dmabuf_ok = false;
     if (rga_ok_) {
         std::string rga_init_err;
@@ -298,9 +304,10 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         }
         if (cur_pts > 0) last_cap_pts_ns = cur_pts;
 
-        // 2. Preprocess (RGA HW NV12 DMA-BUF -> RGB888 DMA-BUF fd->fd zero-copy; NO CPU pixel writes!)
+        // 2. Preprocess (when NPU is enabled, each NPU worker core runs its own
+        //    private RGA fd->fd conversion asynchronously off the main thread).
         uint64_t t_pre0 = mono_ns();
-        if (rga_ok_) {
+        if (rga_ok_ && !cfg_.enable_npu) {
             std::string rga_err;
             bool ok = rga_dmabuf_ok
                           ? rga_.nv12_dmabuf_to_rgb888_dmabuf(*frame, &rga_err)
@@ -325,11 +332,10 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         uint64_t t_pre1 = mono_ns();
         latency_.preprocess.record(static_cast<uint32_t>((t_pre1 - t_pre0) / 1000));
 
-        // 3. Submit to NPU single-slot mailbox (non-blocking drop-old/keep-new)
+        // 3. Branch dispatch to dual-core NPU single-slot mailbox (strictly non-blocking)
         if (cfg_.enable_npu) {
-            npu_worker_.submit_frame_nonblocking(frame);
+            npu_worker_.try_push(frame);
         }
-        latency_.npu.record(npu_worker_.last_infer_us());
 
         // 4. Dynamic ROI + Event-driven bitrate FSM (no RTCP ABR)
         RoiConfig roi = roi_mgr_.build_roi_config(tracks);
@@ -471,7 +477,7 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         tel.lat_capture = latency_.capture.snapshot();
         tel.lat_preprocess = latency_.preprocess.snapshot();
         tel.lat_encode = latency_.encode.snapshot();
-        tel.lat_npu = latency_.npu.snapshot();
+        tel.lat_npu = npu_worker_.latency_snapshot();
         tel.lat_stream = latency_.stream.snapshot();
         IpcNodeLatency e2e = latency_.e2e.snapshot();
         tel.e2e_p50_us = e2e.p50_us;
@@ -527,6 +533,7 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         cap_mb.slot.reset();
     }
     audio_.stop();
+    NpuStats nst = npu_worker_.stats();
     npu_worker_.stop();
     recorder_.stop();
     if (dump_fp) {
@@ -542,7 +549,7 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     if (use_v4l2_) {
         V4L2CaptureStats vst = v4l2_capture_.stats();
         v4l2_capture_.stop();
-        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (bp_drop=%lu sw_drop=%lu pts_reg=%lu max_pts_gap_ms=%lu mpp_rc_upd=%lu v4l2_bufs=%u dqbuf=%lu qbuf=%lu qerr=%lu inflight=%u mpp=%s mpp_ok=%lu mpp_idr=%lu mpp_kb=%lu mpp_err=%lu rga_ok=%lu rga_err=%lu rga_zc=%d zlm_port=%u zlm_frm=%lu zlm_nalu=%lu)\n",
+        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (bp_drop=%lu sw_drop=%lu pts_reg=%lu max_pts_gap_ms=%lu mpp_rc_upd=%lu v4l2_bufs=%u dqbuf=%lu qbuf=%lu qerr=%lu inflight=%u mpp=%s mpp_ok=%lu mpp_idr=%lu mpp_kb=%lu mpp_err=%lu rga_ok=%lu rga_err=%lu rga_zc=%d zlm_port=%u zlm_frm=%lu zlm_nalu=%lu rknn_hw=%d rknn_cores=%u rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu rknn_err=%lu rknn_c0=%lu rknn_c1=%lu)\n",
                     static_cast<unsigned long>(cap_mb.cap_seq.load(std::memory_order_relaxed)),
                     static_cast<unsigned long>(encoded_seq),
                     static_cast<unsigned long>(cap_mb.bp_drops.load(std::memory_order_relaxed)),
@@ -565,16 +572,29 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                     rga_dmabuf_ok ? 1 : 0,
                     zst.bound_port,
                     static_cast<unsigned long>(zst.frames_pushed),
-                    static_cast<unsigned long>(zst.nalus_pushed));
+                    static_cast<unsigned long>(zst.nalus_pushed),
+                    nst.rknn_hw_active ? 1 : 0,
+                    nst.active_cores,
+                    nst.rknn_in_fps,
+                    static_cast<unsigned long>(nst.rknn_drop_cnt),
+                    nst.rknn_p99_ms,
+                    static_cast<unsigned long>(nst.infer_ok_count),
+                    static_cast<unsigned long>(nst.infer_err_count),
+                    static_cast<unsigned long>(nst.core_infer_counts[0]),
+                    static_cast<unsigned long>(nst.core_infer_counts[1]));
     } else {
-        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu pool=%zu acq=%lu rec=%lu)\n",
+        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu pool=%zu acq=%lu rec=%lu rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu)\n",
                     static_cast<unsigned long>(frame_seq),
                     static_cast<unsigned long>(encoded_seq),
                     static_cast<unsigned long>(sw_dropped_pre_enc),
                     static_cast<unsigned long>(mpp_rc_updates),
                     dmabuf_pool_.capacity(),
                     static_cast<unsigned long>(dmabuf_pool_.total_acquired()),
-                    static_cast<unsigned long>(dmabuf_pool_.total_reclaimed()));
+                    static_cast<unsigned long>(dmabuf_pool_.total_reclaimed()),
+                    nst.rknn_in_fps,
+                    static_cast<unsigned long>(nst.rknn_drop_cnt),
+                    nst.rknn_p99_ms,
+                    static_cast<unsigned long>(nst.infer_ok_count));
     }
     return 0;
 }

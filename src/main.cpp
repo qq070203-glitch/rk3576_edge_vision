@@ -21,6 +21,8 @@ int main(int argc, char** argv) {
     std::string video_dev_override;
     std::string codec_override;
     std::string dump_stream_path;
+    std::string rknn_model_override;
+    int npu_enable_override = -1;
     int rtsp_port_override = -1;
     int duration_sec = 0;
     bool self_test = false;
@@ -37,6 +39,12 @@ int main(int argc, char** argv) {
             codec_override = argv[++i];
         } else if (arg == "--dump-stream" && i + 1 < argc) {
             dump_stream_path = argv[++i];
+        } else if (arg == "--rknn-model" && i + 1 < argc) {
+            rknn_model_override = argv[++i];
+        } else if (arg == "--enable-npu") {
+            npu_enable_override = 1;
+        } else if (arg == "--disable-npu") {
+            npu_enable_override = 0;
         } else if (arg == "--rtsp-port" && i + 1 < argc) {
             rtsp_port_override = std::atoi(argv[++i]);
         } else if (arg == "--duration" && i + 1 < argc) {
@@ -44,7 +52,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--self-test") {
             self_test = true;
         } else if (arg == "--help" || arg == "-h") {
-            std::printf("Usage: %s [--config path] [--shm name] [--video-dev path|auto|mock] [--codec h264|h265] [--dump-stream path] [--duration sec] [--self-test]\n", argv[0]);
+            std::printf("Usage: %s [--config path] [--shm name] [--video-dev path|auto|mock] [--codec h264|h265] [--dump-stream path] [--rknn-model path] [--enable-npu|--disable-npu] [--rtsp-port port] [--duration sec] [--self-test]\n", argv[0]);
             return 0;
         }
     }
@@ -68,6 +76,14 @@ int main(int argc, char** argv) {
     }
     if (!dump_stream_path.empty()) {
         cfg.dump_stream_path = dump_stream_path;
+    }
+    if (!rknn_model_override.empty()) {
+        cfg.rknn_model_path = rknn_model_override;
+    }
+    if (npu_enable_override == 1) {
+        cfg.enable_npu = true;
+    } else if (npu_enable_override == 0) {
+        cfg.enable_npu = false;
     }
     if (rtsp_port_override == 0) {
         cfg.enable_rtsp = false;
