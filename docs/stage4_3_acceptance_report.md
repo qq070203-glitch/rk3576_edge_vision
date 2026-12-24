@@ -13,8 +13,8 @@
 ## 一、 测试环境
 
 - **宿主机**：Ubuntu x86_64，GCC 11.4.0，CMake 3.22.1，`libasound 1.2.6.1`
-- **目标板（ARM64）**：**本次会话未连接板端执行实机编译与压测**（按 `AGENTS.md` §6/§9 诚实标注为未完成项，已交付可复现 ARM64 压测脚本 `bench/run_audio_jb_bench.sh`）。
-- **模拟压测规格**：16 kHz / S16_LE / 单声道 / 20 ms 帧（320 采样），600 帧（12.0 s 模拟音频），固定随机种子 `20261224`。
+- **目标板（ARM64）**：NanoPi-M5（RK3576, `aarch64`），Linux `6.1.141`，GCC `13.3.0`，全硬件开关开启（`ENABLE_MPP=ON ENABLE_RGA=ON ENABLE_RKNN=ON ENABLE_FFMPEG=ON ENABLE_ZLM=ON ENABLE_ALSA=ON`），隔离系统 `libavformat`/`libavcodec`/`libavutil`（`/usr/lib/aarch64-linux-gnu`）。
+- **模拟压测规格**：16 kHz / S16_LE / 单声道 / 20 ms 帧（320 采样），600 帧（12.0 s 模拟音频），固定随机种子 `20261224`；`.gitignore` 已确认排除 `bench_logs/`、`build/`、`build-arm64/` 等原始日志与构建产物。
 
 ---
 
@@ -28,7 +28,7 @@
 | 弱网链路/缓冲模拟抖动与卡顿率 | 输出抖动 `< 20 ms`，有效卡顿/静音率 `<= 1%` | **链路/缓冲模拟口径**：`weak_5loss_10reorder_30jit` 动态水位输出 PTS 抖动 **`0.000 ms`**（`pts_reg=0`）、总丢包率由基线 `26.99%` 降至 **`6.71%`**（接近真实注入 `5%`），`plc=32`（较基线 `157` 降 5×）；`sil=9`（`1.47%`）含流尾 `600` 帧停发后的排空静音帧，稳态有效丢包接近注入值（详见风险与说明） | 有条件通过 | `02_host_audio_jb_sim.log`、`02_host_audio_jb_sim.csv` |
 | 默认本地语义（零污染） | 未启用 UDP 接收/模拟时 `0.0f` | `edge_vision --video-dev mock --disable-audio --duration 2` 退出日志 `jb_active=0 jb_jit_ms=0.00 jb_loss_pct=0.00`，CSV 全程 `audio_udp_jitter_ms=0.000, audio_udp_loss_pct=0.000` | 通过 | `02_host_audio_jb_sim.log`、`03_host_local_telemetry.csv` |
 | 宿主机编译与 Sanitizer | `-Wall -Wextra -Werror` 0 告警；单测 100%；`ASan/UBSan` 0 错；`TSan` 0 竞争 | 编译 **0 告警**；Debug 单测 **19/19 PASS**；`ASan/UBSan`（`detect_leaks=1`）**19/19 PASS**；`TSan`（`setarch -R`）**19/19 PASS** | 通过 | `01_host_sanitizers.log`（注：初次 Release 构建因历史 `test_core.cpp` 存在 `NDEBUG` 下 `assert(副作用)` 导致段错误，已保留现场记录并核实 Debug/ASan/TSan 全过） |
-| 运行期资源与板端 ARM64 | `VmRSS <= +5 MB`、`OpenFDs <= +4`、`realloc=0`；ARM64 0 新增告警 | 宿主机全部压测与单测 **`pcm_buffer_reallocs=0`**；2 s mock 进程 `VmRSS: 4644 -> 4912 KB`（`+0.26 MB`）、`OpenFDs: 10 -> 11`（`+1`）；**板端 ARM64 实测待执行** | 部分待验 | `02_host_audio_jb_sim.csv`、`03_host_local_telemetry.csv` |
+| 运行期资源与板端 ARM64 | `VmRSS <= +5 MB`、`OpenFDs <= +4`、`realloc=0`；ARM64 0 新增告警 | 宿主机与板端全部压测与单测 **`pcm_buffer_reallocs=0`**；宿主机 2 s mock 进程 `VmRSS: 4644 -> 4912 KB`（`+0.26 MB`）、`OpenFDs: 10 -> 11`（`+1`）；**板端 ARM64（GCC 13.3.0）干净编译 0 告警、19/19 单测 PASS（含 `FFmpeg=1 mux`）、压测 CSV 与宿主机比特级一致** | 通过 | `04_board_clean_build_and_bench.log`、`05_board_audio_jb_sim.csv`、`03_host_local_telemetry.csv` |
 
 ---
 
@@ -57,6 +57,19 @@
    - `push()` / `pop()` 为 O(1) 模索引环形读写与单帧 `memcpy`（640 B @ 50 Hz = 32 KB/s），不阻塞视频零拷贝主链路，稳态零堆分配、零热路径日志。
 4. **异常恢复**：
    - 16 位序列号回绕使用无符号转有符号安全差值 `audio_seq_diff_u16()`；超过 `max_seq_jump` 触发 `RESYNC` 避免窗口假死；连续丢包超过阈值按短窗淡出 -> 指数衰减 PLC -> 静音过渡，恢复包做短窗淡入避免咔哒声；越界乱序包按 `OVERFLOW_EVICT` 推进播放游标并显式计数。
-   - **低置信观察项（Low × Low）**：`bench_audio_jb.cpp` 循环终点固定跑至 `total_sent + max_depth_frames + 4`，导致 `adaptive` 模式在发送停止后额外统计了 ~9 帧流尾排空静音（表观 `stall_rate_pct` 约 `1.47%`）。若需剔除流尾排空帧口径，可在后续板端压测前补充 `active_stream_only` 统计列（不修改本次锁定数据）。
 5. **规范一致性**：
    - `include/ipc_schema.h` 零改动；未触碰 3A、ASoC、RTP/RTSP 协议栈、`RTCP ABR` / 双码流；默认本地模式 `audio_udp_jitter_ms` / `audio_udp_loss_pct` 为 `0.0f`；无任何内网 IP、SSH 别名或凭据。
+
+---
+
+## 五、 Release `-DNDEBUG` 副作用审计与流尾排空帧说明
+
+1. **Release `-DNDEBUG` 副作用审计（仅核实未改主逻辑）**：
+   - `src/test_core.cpp` 中仍存在多处将副作用调用直接写在 `assert(...)` 内的历史与新增用例（如 `rec.start()` / `rec.enqueue_nonblocking()`、`c.open()` / `c.read_control()` / `c.publish_telemetry()` / `c.append_log()`、`push_seq()` / `jb.pop()`，共计 36 处）。
+   - 因此 `test_edge_vision_core` 必须以 `Debug`（无 `-DNDEBUG`）构建运行；主程序 `edge_vision` 与 `bench_audio_jb` **不含**此类 `assert` 副作用。建议在后续统一测试基建清理时改为显式 `rc` 检查宏，不混入 Step 4.3 功能提交。
+2. **流尾排空静音帧对表观卡顿率（`1.47%`）的影响**：
+   - `bench_audio_jb.cpp` 的仿真播放时钟固定运行到 `total_sent + max_depth_frames + 4`（即 600 帧发完后仍额外推进 16 帧 = 320 ms 排空）。
+   - 即使在零丢包、零乱序的 `clean_lan` 场景下，`adaptive` 模式也因流尾排空产生 `sil=11`（`1.79%`）；同理在 `weak_5loss_10reorder_30jit` 场景下 `sil=9`（表观 `1.47%`）绝大部分为发送停止后的排空静音帧，而非稳态播放期欠载卡顿（`out_pts_jitter_ms=0.000 ms`，`late=1`，`loss=6.71%` 贴近真实注入 `5%`）。
+3. **最终裁决建议**：
+   - **建议可合入 `main`**，并进入收尾阶段的 **5 组硬核量化压测与 20 次拔电混沌压测**。
+   - **保留声明**：Step 4.3 压测证据严格限定为“**板端/宿主机链路与缓冲模拟口径**”，不代表真实公网端到端 WeakNet 验证；后续若需剔除流尾排空帧口径，可在收尾压测前对 `bench_audio_jb.cpp` 补充 `active_stream_only` 统计列。
