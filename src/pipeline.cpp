@@ -2,9 +2,11 @@
 
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <dirent.h>
 #include <fstream>
+#include <mutex>
 #include <thread>
 #include <time.h>
 #include <unistd.h>
@@ -133,8 +135,18 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
 
     std::string rga_ver;
     rga_ok_ = use_v4l2_ && RgaPreprocessor::is_available(&rga_ver);
+    bool rga_dmabuf_ok = false;
     if (rga_ok_) {
-        ipc_.append_log(IPC_LOG_INFO, "RK RGA HW preprocess active");
+        std::string rga_init_err;
+        if (rga_.init_dmabuf_dst(640, 640, 3, &rga_init_err)) {
+            rga_dmabuf_ok = true;
+            ipc_.append_log(IPC_LOG_INFO, "RK RGA HW fd->fd DMA-BUF zero-copy active (640x640 RGB888)");
+            std::fprintf(stderr, "[rga] initialized fd->fd zero-copy dst DMA-BUF fd=%d (640x640 RGB888)\n",
+                         rga_.dst_dmabuf_fd());
+        } else {
+            std::fprintf(stderr, "[rga] WARN: DMA-BUF dst alloc failed (%s); falling back to CPU dst\n",
+                         rga_init_err.c_str());
+        }
     }
 
     use_zlm_ = false;
@@ -164,6 +176,43 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     uint64_t rga_ok_frames = 0;
     uint64_t rga_err_frames = 0;
 
+    // Dedicated V4L2 capture thread with 1-slot drop-old/keep-new backpressure mailbox.
+    // Ensures downstream encode/stream hiccups never stall ISP VIDIOC_DQBUF.
+    struct CaptureMailbox {
+        std::mutex mtx;
+        std::condition_variable cv;
+        DmaBufRef slot;
+        std::atomic<bool> stop{false};
+        std::atomic<uint64_t> cap_seq{0};
+        std::atomic<uint64_t> bp_drops{0};
+    } cap_mb;
+    std::thread cap_thread;
+    if (use_v4l2_) {
+        cap_thread = std::thread([&]() {
+            while (!stop_flag_.load(std::memory_order_acquire) &&
+                   !cap_mb.stop.load(std::memory_order_acquire)) {
+                uint64_t seq = cap_mb.cap_seq.fetch_add(1, std::memory_order_relaxed) + 1;
+                DmaBufRef f = v4l2_capture_.capture_frame(seq, 100);
+                if (!f) {
+                    cap_mb.cap_seq.fetch_sub(1, std::memory_order_relaxed);
+                    continue;
+                }
+                DmaBufRef evicted;
+                {
+                    std::lock_guard<std::mutex> lk(cap_mb.mtx);
+                    if (cap_mb.slot) {
+                        evicted = std::move(cap_mb.slot);
+                        cap_mb.bp_drops.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    cap_mb.slot = std::move(f);
+                }
+                // Release evicted frame OUTSIDE mutex so VIDIOC_QBUF never stalls under lock.
+                evicted.reset();
+                cap_mb.cv.notify_one();
+            }
+        });
+    }
+
     npu_worker_.start();
     recorder_.start();
     audio_.start();
@@ -175,10 +224,13 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     uint64_t encoded_seq = 0;
     uint64_t sw_dropped_pre_enc = 0;
     uint64_t mpp_rc_updates = 0;
-    int last_mpp_rc_fps = -1;
-    uint32_t last_mpp_rc_bitrate = 0;
+    int last_mpp_rc_fps = cfg_.enable_event_bitrate ? cfg_.idle_fps : cfg_.active_fps;
+    uint32_t last_mpp_rc_bitrate = cfg_.enable_event_bitrate ? cfg_.idle_bitrate_kbps : cfg_.active_bitrate_kbps;
     uint64_t idr_count = 0;
     uint64_t alarm_event_id = 0;
+    uint64_t last_cap_pts_ns = 0;
+    uint64_t pts_regressions = 0;
+    uint64_t max_pts_gap_ms = 0;
     uint64_t last_fps_ts = start_ns;
     uint64_t frames_since_fps = 0;
     uint64_t stream_frames_since_fps = 0;
@@ -208,26 +260,52 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
             }
         }
 
-        // 1. Capture (V4L2 MPLANE -> DMA-BUF zero-copy, or mock pool on host)
+        // 1. Capture (V4L2 MPLANE decoupled thread -> DMA-BUF zero-copy, or mock pool on host)
         uint64_t t_cap0 = mono_ns();
-        DmaBufRef frame = use_v4l2_
-            ? v4l2_capture_.capture_frame(++frame_seq, 200)
-            : dmabuf_pool_.acquire(++frame_seq, t_cap0);
+        DmaBufRef frame;
+        if (use_v4l2_) {
+            std::unique_lock<std::mutex> lk(cap_mb.mtx);
+            cap_mb.cv.wait_for(lk, std::chrono::milliseconds(100), [&]() {
+                return static_cast<bool>(cap_mb.slot) ||
+                       stop_flag_.load(std::memory_order_acquire);
+            });
+            if (cap_mb.slot) {
+                frame = std::move(cap_mb.slot);
+                frame_seq = frame->seq();
+            }
+        } else {
+            frame = dmabuf_pool_.acquire(++frame_seq, t_cap0);
+        }
         uint64_t t_cap1 = mono_ns();
         if (!frame) {
-            --frame_seq;
             if (!use_v4l2_) {
+                --frame_seq;
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
             continue;
         }
         latency_.capture.record(static_cast<uint32_t>((t_cap1 - t_cap0) / 1000));
 
-        // 2. Preprocess (RGA HW NV12->RGB888 640x640 for NPU; NO CPU pixel writes to DMA-BUF!)
+        // Verify strict monotonic PTS progression
+        uint64_t cur_pts = frame->pts_mono_ns();
+        if (last_cap_pts_ns > 0 && cur_pts > 0) {
+            if (cur_pts <= last_cap_pts_ns) {
+                ++pts_regressions;
+            } else {
+                uint64_t gap_ms = (cur_pts - last_cap_pts_ns) / 1000000ULL;
+                if (gap_ms > max_pts_gap_ms) max_pts_gap_ms = gap_ms;
+            }
+        }
+        if (cur_pts > 0) last_cap_pts_ns = cur_pts;
+
+        // 2. Preprocess (RGA HW NV12 DMA-BUF -> RGB888 DMA-BUF fd->fd zero-copy; NO CPU pixel writes!)
         uint64_t t_pre0 = mono_ns();
-        if (rga_ok_ && cfg_.enable_npu) {
+        if (rga_ok_) {
             std::string rga_err;
-            if (rga_.nv12_dmabuf_to_rgb888(*frame, 640, 640, &rga_rgb_buf, &rga_err)) {
+            bool ok = rga_dmabuf_ok
+                          ? rga_.nv12_dmabuf_to_rgb888_dmabuf(*frame, &rga_err)
+                          : rga_.nv12_dmabuf_to_rgb888(*frame, 640, 640, &rga_rgb_buf, &rga_err);
+            if (ok) {
                 ++rga_ok_frames;
             } else {
                 ++rga_err_frames;
@@ -439,6 +517,15 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     }
 
     ipc_.append_log(IPC_LOG_INFO, "edge_vision clean exit seq=" + std::to_string(frame_seq));
+    cap_mb.stop.store(true, std::memory_order_release);
+    cap_mb.cv.notify_all();
+    if (cap_thread.joinable()) {
+        cap_thread.join();
+    }
+    {
+        std::lock_guard<std::mutex> lk(cap_mb.mtx);
+        cap_mb.slot.reset();
+    }
     audio_.stop();
     npu_worker_.stop();
     recorder_.stop();
@@ -451,13 +538,17 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     zlm_streamer_.stop();
     MppEncoderStats mst = mpp_encoder_.stats();
     mpp_encoder_.close();
+    rga_.release_dmabuf_dst();
     if (use_v4l2_) {
         V4L2CaptureStats vst = v4l2_capture_.stats();
         v4l2_capture_.stop();
-        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu v4l2_bufs=%u dqbuf=%lu qbuf=%lu qerr=%lu inflight=%u mpp=%s mpp_ok=%lu mpp_idr=%lu mpp_kb=%lu mpp_err=%lu rga_ok=%lu rga_err=%lu zlm_port=%u zlm_frm=%lu zlm_nalu=%lu)\n",
-                    static_cast<unsigned long>(frame_seq),
+        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (bp_drop=%lu sw_drop=%lu pts_reg=%lu max_pts_gap_ms=%lu mpp_rc_upd=%lu v4l2_bufs=%u dqbuf=%lu qbuf=%lu qerr=%lu inflight=%u mpp=%s mpp_ok=%lu mpp_idr=%lu mpp_kb=%lu mpp_err=%lu rga_ok=%lu rga_err=%lu rga_zc=%d zlm_port=%u zlm_frm=%lu zlm_nalu=%lu)\n",
+                    static_cast<unsigned long>(cap_mb.cap_seq.load(std::memory_order_relaxed)),
                     static_cast<unsigned long>(encoded_seq),
+                    static_cast<unsigned long>(cap_mb.bp_drops.load(std::memory_order_relaxed)),
                     static_cast<unsigned long>(sw_dropped_pre_enc),
+                    static_cast<unsigned long>(pts_regressions),
+                    static_cast<unsigned long>(max_pts_gap_ms),
                     static_cast<unsigned long>(mpp_rc_updates),
                     vst.buffer_count,
                     static_cast<unsigned long>(vst.dqbuf_ok),
@@ -471,6 +562,7 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                     static_cast<unsigned long>(mst.encode_errors),
                     static_cast<unsigned long>(rga_ok_frames),
                     static_cast<unsigned long>(rga_err_frames),
+                    rga_dmabuf_ok ? 1 : 0,
                     zst.bound_port,
                     static_cast<unsigned long>(zst.frames_pushed),
                     static_cast<unsigned long>(zst.nalus_pushed));

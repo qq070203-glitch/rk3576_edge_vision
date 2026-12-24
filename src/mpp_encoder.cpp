@@ -111,8 +111,10 @@ bool MppEncoder::init(const EdgeVisionConfig& cfg, int width, int height,
     mpp_enc_cfg_set_s32(cfg_, "prep:format", MPP_FMT_YUV420SP);
 
     // Rate control: CBR only (RK3576 VEPU510 errata: AVBR & intra_refresh disabled)
-    const int init_fps = std::max(1, cfg.active_fps);
-    const RK_S32 bps_target = static_cast<RK_S32>(cfg.active_bitrate_kbps) * 1000;
+    const int init_fps = std::max(1, cfg.enable_event_bitrate ? cfg.idle_fps : cfg.active_fps);
+    const uint32_t init_br_kbps = cfg.enable_event_bitrate ? cfg.idle_bitrate_kbps : cfg.active_bitrate_kbps;
+    const uint32_t init_gop = cfg.enable_event_bitrate ? cfg.idle_gop : cfg.active_gop;
+    const RK_S32 bps_target = static_cast<RK_S32>(init_br_kbps) * 1000;
     const RK_S32 bps_max = bps_target + bps_target / 4;
     const RK_S32 bps_min = std::max<RK_S32>(100000, bps_target / 2);
 
@@ -123,7 +125,7 @@ bool MppEncoder::init(const EdgeVisionConfig& cfg, int width, int height,
     mpp_enc_cfg_set_s32(cfg_, "rc:fps_out_flex", 0);
     mpp_enc_cfg_set_s32(cfg_, "rc:fps_out_num", init_fps);
     mpp_enc_cfg_set_s32(cfg_, "rc:fps_out_denom", 1);
-    mpp_enc_cfg_set_s32(cfg_, "rc:gop", static_cast<RK_S32>(cfg.active_gop));
+    mpp_enc_cfg_set_s32(cfg_, "rc:gop", static_cast<RK_S32>(init_gop));
     mpp_enc_cfg_set_s32(cfg_, "rc:bps_target", bps_target);
     mpp_enc_cfg_set_s32(cfg_, "rc:bps_max", bps_max);
     mpp_enc_cfg_set_s32(cfg_, "rc:bps_min", bps_min);
@@ -365,7 +367,7 @@ bool MppEncoder::encode_dmabuf(const DmaBufFrame& frame, bool force_idr,
     ++stats_.frames_encoded;
     stats_.bytes_out += out->data.size();
     if (out->is_idr) ++stats_.idr_frames;
-    return !out->data.empty();
+    return true;
 #endif
 }
 
