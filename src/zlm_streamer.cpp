@@ -59,7 +59,9 @@ bool ZlmStreamer::start(uint16_t rtsp_port, const std::string& app, const std::s
         "enable_hls_fmp4=0\n"
         "enable_mp4=0\n"
         "enable_ts=0\n"
-        "enable_fmp4=0\n";
+        "enable_fmp4=0\n"
+        "enable_audio=0\n"
+        "add_mute_audio=0\n";
 
     mk_config cfg{};
     cfg.thread_num = 2;
