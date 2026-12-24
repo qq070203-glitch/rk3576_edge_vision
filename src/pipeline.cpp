@@ -590,12 +590,17 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         ipc_.publish_telemetry(tel);
 
         if (frame_seq % 25 == 0) {
+            AudioStats ast_hb = audio_.stats();
             ipc_.append_log(IPC_LOG_INFO, "hb seq=" + std::to_string(frame_seq) +
                             " tracks=" + std::to_string(rst.tracker_active_tracks) +
                             " roi=" + std::to_string(tel.roi_count) +
                             " roi_upd=" + std::to_string(rst.roi_updates_total) +
                             " roi_thr=" + std::to_string(rst.roi_throttled_total) +
-                            " br=" + std::to_string(tel.bitrate_kbps) + "kbps");
+                            " br=" + std::to_string(tel.bitrate_kbps) + "kbps" +
+                            " audio_mode=" + std::to_string(static_cast<int>(ast_hb.mode)) +
+                            " xrun=" + std::to_string(ast_hb.xrun_cnt) +
+                            " unplug=" + std::to_string(ast_hb.unplug_cnt) +
+                            " reconn=" + std::to_string(ast_hb.reconnect_ok_cnt));
         }
 
         // In mock mode, pace capture at constant full sensor_fps; real V4L2 DQBUF is HW-paced.
@@ -614,6 +619,7 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         std::lock_guard<std::mutex> lk(cap_mb.mtx);
         cap_mb.slot.reset();
     }
+    AudioStats ast = audio_.stats();
     audio_.stop();
     NpuStats nst = npu_worker_.stats();
     npu_worker_.stop();
@@ -633,7 +639,7 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     if (use_v4l2_) {
         V4L2CaptureStats vst = v4l2_capture_.stats();
         v4l2_capture_.stop();
-        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (bp_drop=%lu sw_drop=%lu pts_reg=%lu max_pts_gap_ms=%lu mpp_rc_upd=%lu v4l2_bufs=%u dqbuf=%lu qbuf=%lu qerr=%lu inflight=%u mpp=%s mpp_ok=%lu mpp_idr=%lu mpp_kb=%lu mpp_err=%lu rga_ok=%lu rga_err=%lu rga_zc=%d zlm_port=%u zlm_frm=%lu zlm_nalu=%lu rknn_hw=%d rknn_cores=%u rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu rknn_err=%lu rknn_c0=%lu rknn_c1=%lu tracker_active_tracks=%u roi_updates_total=%lu roi_throttled_total=%lu roi_apply_err_cnt=%lu rec_ffmpeg=%d rec_files=%lu rec_drop=%lu rec_fsync_file=%lu rec_fsync_dir=%lu rec_fsync_err=%lu rec_mux_err=%lu rec_write_ms=%u)\n",
+        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (bp_drop=%lu sw_drop=%lu pts_reg=%lu max_pts_gap_ms=%lu mpp_rc_upd=%lu v4l2_bufs=%u dqbuf=%lu qbuf=%lu qerr=%lu inflight=%u mpp=%s mpp_ok=%lu mpp_idr=%lu mpp_kb=%lu mpp_err=%lu rga_ok=%lu rga_err=%lu rga_zc=%d zlm_port=%u zlm_frm=%lu zlm_nalu=%lu rknn_hw=%d rknn_cores=%u rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu rknn_err=%lu rknn_c0=%lu rknn_c1=%lu tracker_active_tracks=%u roi_updates_total=%lu roi_throttled_total=%lu roi_apply_err_cnt=%lu rec_ffmpeg=%d rec_files=%lu rec_drop=%lu rec_fsync_file=%lu rec_fsync_dir=%lu rec_fsync_err=%lu rec_mux_err=%lu rec_write_ms=%u audio_hw=%d audio_mode=%d audio_dev=%s audio_pcm=%lu audio_sil=%lu audio_xrun=%lu audio_unplug=%lu audio_reconn=%lu audio_xrun_us=%lu audio_reconn_ms=%lu audio_pts_reg=%lu audio_max_gap_ms=%lu)\n",
                     static_cast<unsigned long>(cap_mb.cap_seq.load(std::memory_order_relaxed)),
                     static_cast<unsigned long>(encoded_seq),
                     static_cast<unsigned long>(cap_mb.bp_drops.load(std::memory_order_relaxed)),
@@ -677,9 +683,21 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                     static_cast<unsigned long>(rec_st.dir_fsync_count),
                     static_cast<unsigned long>(rec_st.fsync_err_cnt),
                     static_cast<unsigned long>(rec_st.mux_err_cnt),
-                    rec_st.max_write_ms);
+                    rec_st.max_write_ms,
+                    ast.alsa_hw_active ? 1 : 0,
+                    static_cast<int>(ast.mode),
+                    ast.resolved_device.empty() ? "none" : ast.resolved_device.c_str(),
+                    static_cast<unsigned long>(ast.pcm_frames),
+                    static_cast<unsigned long>(ast.silence_frames),
+                    static_cast<unsigned long>(ast.xrun_cnt),
+                    static_cast<unsigned long>(ast.unplug_cnt),
+                    static_cast<unsigned long>(ast.reconnect_ok_cnt),
+                    static_cast<unsigned long>(ast.max_xrun_recover_us),
+                    static_cast<unsigned long>(ast.max_reconnect_ms),
+                    static_cast<unsigned long>(ast.pts_regressions),
+                    static_cast<unsigned long>(ast.max_pts_gap_ms));
     } else {
-        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu pool=%zu acq=%lu rec=%lu rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu tracker_active_tracks=%u roi_updates_total=%lu roi_throttled_total=%lu roi_apply_err_cnt=%lu rec_ffmpeg=%d rec_files=%lu rec_drop=%lu rec_fsync_file=%lu rec_fsync_dir=%lu rec_fsync_err=%lu rec_write_ms=%u)\n",
+        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu pool=%zu acq=%lu rec=%lu rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu tracker_active_tracks=%u roi_updates_total=%lu roi_throttled_total=%lu roi_apply_err_cnt=%lu rec_ffmpeg=%d rec_files=%lu rec_drop=%lu rec_fsync_file=%lu rec_fsync_dir=%lu rec_fsync_err=%lu rec_write_ms=%u audio_hw=%d audio_mode=%d audio_dev=%s audio_pcm=%lu audio_sil=%lu audio_xrun=%lu audio_unplug=%lu audio_reconn=%lu audio_pts_reg=%lu)\n",
                     static_cast<unsigned long>(frame_seq),
                     static_cast<unsigned long>(encoded_seq),
                     static_cast<unsigned long>(sw_dropped_pre_enc),
@@ -701,7 +719,16 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                     static_cast<unsigned long>(rec_st.file_fsync_count),
                     static_cast<unsigned long>(rec_st.dir_fsync_count),
                     static_cast<unsigned long>(rec_st.fsync_err_cnt),
-                    rec_st.max_write_ms);
+                    rec_st.max_write_ms,
+                    ast.alsa_hw_active ? 1 : 0,
+                    static_cast<int>(ast.mode),
+                    ast.resolved_device.empty() ? "none" : ast.resolved_device.c_str(),
+                    static_cast<unsigned long>(ast.pcm_frames),
+                    static_cast<unsigned long>(ast.silence_frames),
+                    static_cast<unsigned long>(ast.xrun_cnt),
+                    static_cast<unsigned long>(ast.unplug_cnt),
+                    static_cast<unsigned long>(ast.reconnect_ok_cnt),
+                    static_cast<unsigned long>(ast.pts_regressions));
     }
     return 0;
 }

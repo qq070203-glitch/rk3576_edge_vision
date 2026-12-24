@@ -27,24 +27,69 @@ namespace {
 
 class MockAudioBackend final : public AudioBackend {
 public:
-    int open(const std::string&, uint32_t, uint32_t, uint32_t) override { return 0; }
+    bool is_real_hardware() const override { return false; }
+    std::string backend_name() const override { return "mock"; }
+
+    std::vector<AudioDeviceInfo> enumerate_capture_devices() override {
+        std::lock_guard<std::mutex> lk(mu_);
+        return devices_;
+    }
+
+    int open(const std::string& dev, const AudioHwParams& req,
+             AudioHwParams* actual_out) override {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (fail_open_) return -ENODEV;
+        opened_devices_.push_back(dev);
+        open_calls_.fetch_add(1, std::memory_order_relaxed);
+        if (actual_out) *actual_out = req;
+        closed_.store(false, std::memory_order_relaxed);
+        return 0;
+    }
+
     int read_frames(int16_t* dst, uint32_t frames) override {
-        int step = step_++;
+        int step = step_.fetch_add(1, std::memory_order_relaxed);
         if (step == 0 || step == 2) return -EPIPE; // inject XRUN
-        if (step == 4) return -ENODEV;             // inject USB unplug
+        if (step == 3) return -ESTRPIPE;           // inject suspend
+        if (step == 5) {
+            // Simulate USB unplug: remove card from enumeration until test replugs it
+            set_devices({});
+            return -ENODEV;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
         std::memset(dst, 0x11, frames * sizeof(int16_t));
         return static_cast<int>(frames);
     }
-    int prepare() override { ++prepare_calls_; return 0; }
-    int resume() override { return 0; }
-    void close() override { closed_ = true; }
 
-    int prepare_calls() const { return prepare_calls_.load(); }
-    bool closed() const { return closed_.load(); }
+    int prepare() override { prepare_calls_.fetch_add(1, std::memory_order_relaxed); return 0; }
+    int resume() override { resume_calls_.fetch_add(1, std::memory_order_relaxed); return 0; }
+    void close() override { closed_.store(true, std::memory_order_relaxed); }
+
+    void set_devices(std::vector<AudioDeviceInfo> devs) {
+        std::lock_guard<std::mutex> lk(mu_);
+        devices_ = std::move(devs);
+    }
+    void set_fail_open(bool v) {
+        std::lock_guard<std::mutex> lk(mu_);
+        fail_open_ = v;
+    }
+    std::vector<std::string> opened_devices() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return opened_devices_;
+    }
+    int open_calls() const { return open_calls_.load(std::memory_order_relaxed); }
+    int prepare_calls() const { return prepare_calls_.load(std::memory_order_relaxed); }
+    int resume_calls() const { return resume_calls_.load(std::memory_order_relaxed); }
+    bool closed() const { return closed_.load(std::memory_order_relaxed); }
 
 private:
+    mutable std::mutex mu_;
+    std::vector<AudioDeviceInfo> devices_;
+    std::vector<std::string> opened_devices_;
+    bool fail_open_ = false;
     std::atomic<int> step_{0};
+    std::atomic<int> open_calls_{0};
     std::atomic<int> prepare_calls_{0};
+    std::atomic<int> resume_calls_{0};
     std::atomic<bool> closed_{false};
 };
 
@@ -417,27 +462,145 @@ void test_async_recorder_pool_and_fdatasync() {
                 st.ffmpeg_active ? 1 : 0);
 }
 
-void test_audio_xrun_and_disconnect_degrade() {
+void test_audio_device_name_matching() {
+    assert(normalize_audio_name("  KT   USB  Audio  ") == "kt usb audio");
+
+    std::vector<AudioDeviceInfo> devs = {
+        {0, 0, "rockchiphdmi0", "rockchip-hdmi0", "rockchip-hdmi0", "rockchip-hdmi", "plughw:0,0", false},
+        {1, 0, "rockchipes8388", "rockchip-es8388", "rockchip-es8388", "es8388", "plughw:1,0", true},
+        {3, 0, "Audio", "  KT USB Audio - UAC1  ", "KTMicro KT USB Audio at usb-fc800000", "USB-Audio", "plughw:3,0", true},
+    };
+
+    AudioDeviceInfo matched{};
+    // Substring + whitespace/case normalization matches USB capture device regardless of card index
+    assert(match_audio_device_by_name(devs, "KT USB Audio", &matched));
+    assert(matched.card == 3 && matched.device == 0 && matched.pcm_device == "plughw:3,0");
+    assert(matched.driver == "USB-Audio");
+
+    // Playback-only card must never match as capture device
+    assert(!match_audio_device_by_name(devs, "rockchip-hdmi0", &matched));
+
+    // Unknown card must NOT silently fall back to another card
+    assert(!match_audio_device_by_name(devs, "NonExistent Mic", &matched));
+    assert(!match_audio_device_by_name(devs, "   ", &matched));
+
+    std::printf("[PASS] Audio dynamic name matching (normalize, substring, skip playback-only, no silent fallback)\n");
+}
+
+void test_audio_xrun_hotplug_silence_and_reconnect() {
     EdgeVisionConfig cfg;
     cfg.enable_audio = true;
-    cfg.audio_period_frames = 160;
+    cfg.alsa_device = "auto";
+    cfg.alsa_device_name = "KT USB Audio";
+    cfg.audio_sample_rate = 16000;
+    cfg.audio_channels = 1;
+    cfg.audio_period_frames = 320;
+    cfg.audio_buffer_frames = 1280;
+    cfg.audio_reconnect_interval_ms = 30;
 
     auto mock = std::make_unique<MockAudioBackend>();
     auto* raw = mock.get();
-    std::atomic<int> seen{0};
+    raw->set_devices({
+        {2, 0, "Audio", " KT USB Audio ", "KTMicro KT USB Audio", "USB-Audio", "plughw:2,0", true}
+    });
 
-    AudioCapture cap(cfg, std::move(mock), [&](const AudioFrame&) { seen.fetch_add(1); });
+    std::mutex pts_mu;
+    std::vector<uint64_t> all_pts;
+    std::vector<uint64_t> degraded_silence_pts;
+    std::atomic<bool> in_unplug_window{false};
+
+    AudioCapture cap(cfg, std::move(mock), [&](const AudioFrame& af) {
+        std::lock_guard<std::mutex> lk(pts_mu);
+        all_pts.push_back(af.pts_mono_ns);
+        if (in_unplug_window.load(std::memory_order_acquire) && af.is_silence) {
+            degraded_silence_pts.push_back(af.pts_mono_ns);
+        }
+    });
     cap.start();
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    // Wait until initial XRUNs + suspend + USB unplug (-ENODEV) have occurred
+    for (int i = 0; i < 100 && cap.unplug_count() == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    assert(cap.unplug_count() == 1);
+    assert(cap.mode() == IPC_AUDIO_DEGRADED_VIDEO_ONLY);
+    assert(raw->closed());
+
+    // Keep unplugged for ~120 ms to verify continuous 20 ms silence frames with advancing PTS
+    in_unplug_window.store(true, std::memory_order_release);
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    in_unplug_window.store(false, std::memory_order_release);
+
+    // Simulate USB mic replugged on a NEW card index (card 4 instead of card 2)
+    raw->set_devices({
+        {4, 0, "Audio", "KT USB Audio - Replugged", "KTMicro KT USB Audio", "USB-Audio", "plughw:4,0", true}
+    });
+
+    for (int i = 0; i < 100 && cap.reconnect_ok_count() == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+
+    AudioStats st = cap.stats();
     cap.stop();
 
     assert(raw->prepare_calls() == 2);
-    assert(raw->closed());
-    assert(cap.xrun_count() == 2);
-    assert(cap.silence_frames_emitted() == 2);
-    assert(cap.pcm_frames_emitted() == 2);
-    assert(cap.mode() == IPC_AUDIO_DEGRADED_VIDEO_ONLY);
-    std::printf("[PASS] AudioCapture XRUN prepare+silence & -ENODEV video-only degradation\n");
+    assert(raw->resume_calls() == 1);
+    assert(raw->open_calls() == 2);
+    auto opened = raw->opened_devices();
+    assert(opened.size() == 2 && opened[0] == "plughw:2,0" && opened[1] == "plughw:4,0");
+
+    assert(!st.alsa_hw_active); // Mock backend must NEVER claim real ALSA hardware
+    assert(st.mode == IPC_AUDIO_ACTIVE);
+    assert(st.xrun_cnt == 2);
+    assert(st.suspend_cnt == 1);
+    assert(st.unplug_cnt == 1);
+    assert(st.reconnect_ok_cnt == 1);
+    assert(st.pcm_frames >= 3);
+    assert(st.silence_frames >= 5);
+    assert(st.pts_regressions == 0);
+    assert(st.resolved_device == "plughw:4,0");
+    assert(st.matched_card_driver == "USB-Audio");
+
+    // Verify ALL emitted audio frames (PCM + silence) have strictly monotonic advancing PTS
+    {
+        std::lock_guard<std::mutex> lk(pts_mu);
+        assert(all_pts.size() >= 8);
+        for (size_t i = 1; i < all_pts.size(); ++i) {
+            assert(all_pts[i] > all_pts[i - 1]);
+        }
+        assert(degraded_silence_pts.size() >= 3);
+        for (size_t i = 1; i < degraded_silence_pts.size(); ++i) {
+            assert(degraded_silence_pts[i] > degraded_silence_pts[i - 1]);
+        }
+    }
+
+    // Verify fast interruptible stop() while waiting in degraded/reconnect loop
+    {
+        EdgeVisionConfig cfg2 = cfg;
+        cfg2.audio_reconnect_interval_ms = 5000;
+        auto mock2 = std::make_unique<MockAudioBackend>();
+        mock2->set_fail_open(true);
+        AudioCapture cap2(cfg2, std::move(mock2), nullptr);
+        cap2.start();
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        assert(cap2.mode() == IPC_AUDIO_DEGRADED_VIDEO_ONLY);
+        auto t0 = std::chrono::steady_clock::now();
+        cap2.stop();
+        auto stop_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        assert(stop_ms < 200);
+    }
+
+    std::printf("[PASS] AudioCapture dynamic match, XRUN/ESTRPIPE, -ENODEV silence PTS & card-index-change reconnect "
+                "(xrun=%lu unplug=%lu reconn=%lu pcm=%lu sil=%lu max_xrun_us=%lu reconn_ms=%lu)\n",
+                static_cast<unsigned long>(st.xrun_cnt),
+                static_cast<unsigned long>(st.unplug_cnt),
+                static_cast<unsigned long>(st.reconnect_ok_cnt),
+                static_cast<unsigned long>(st.pcm_frames),
+                static_cast<unsigned long>(st.silence_frames),
+                static_cast<unsigned long>(st.max_xrun_recover_us),
+                static_cast<unsigned long>(st.last_reconnect_ms));
 }
 
 void test_ipc_abi_mismatch_rejected() {
@@ -814,7 +977,8 @@ int main() {
     test_roi_controller_clip_deadband_throttle_and_fallback();
     test_fsm_event_bitrate_and_decimator();
     test_async_recorder_pool_and_fdatasync();
-    test_audio_xrun_and_disconnect_degrade();
+    test_audio_device_name_matching();
+    test_audio_xrun_hotplug_silence_and_reconnect();
     test_ipc_abi_mismatch_rejected();
     test_ipc_v2_lockfree_rings_and_reconnect();
     test_ipc_multithread_log_and_spmc_stress();

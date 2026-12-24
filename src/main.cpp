@@ -24,9 +24,12 @@ int main(int argc, char** argv) {
     std::string rknn_model_override;
     std::string record_dir_override;
     std::string record_format_override;
+    std::string alsa_device_override;
+    std::string alsa_name_override;
     int npu_enable_override = -1;
     int roi_enable_override = -1;
     int prerecord_enable_override = -1;
+    int audio_enable_override = -1;
     int trigger_alarm_sec = 0;
     int rtsp_port_override = -1;
     int duration_sec = 0;
@@ -58,6 +61,14 @@ int main(int argc, char** argv) {
             prerecord_enable_override = 1;
         } else if (arg == "--disable-prerecord") {
             prerecord_enable_override = 0;
+        } else if (arg == "--enable-audio") {
+            audio_enable_override = 1;
+        } else if (arg == "--disable-audio") {
+            audio_enable_override = 0;
+        } else if (arg == "--alsa-device" && i + 1 < argc) {
+            alsa_device_override = argv[++i];
+        } else if (arg == "--alsa-name" && i + 1 < argc) {
+            alsa_name_override = argv[++i];
         } else if (arg == "--record-dir" && i + 1 < argc) {
             record_dir_override = argv[++i];
         } else if (arg == "--record-format" && i + 1 < argc) {
@@ -113,6 +124,17 @@ int main(int argc, char** argv) {
         cfg.enable_prerecord = true;
     } else if (prerecord_enable_override == 0) {
         cfg.enable_prerecord = false;
+    }
+    if (audio_enable_override == 1) {
+        cfg.enable_audio = true;
+    } else if (audio_enable_override == 0) {
+        cfg.enable_audio = false;
+    }
+    if (!alsa_device_override.empty()) {
+        cfg.alsa_device = alsa_device_override;
+    }
+    if (!alsa_name_override.empty()) {
+        cfg.alsa_device_name = alsa_name_override;
     }
     if (!record_dir_override.empty()) {
         cfg.record_dir = record_dir_override;

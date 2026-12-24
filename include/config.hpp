@@ -76,11 +76,14 @@ struct EdgeVisionConfig {
     int prerecord_seconds = 5;
     int postrecord_seconds = 10;
 
-    // Isolated ALSA USB audio settings
-    std::string alsa_device = "default";
+    // Isolated ALSA USB audio settings (Step 4.1: dynamic match by name + XRUN/hotplug self-healing)
+    std::string alsa_device = "auto";               // "auto" (match alsa_device_name), "name:<substr>", or explicit ALSA PCM
+    std::string alsa_device_name = "KT USB Audio";  // Target USB soundcard name for dynamic match
     uint32_t audio_sample_rate = 16000;
     uint32_t audio_channels = 1;
-    uint32_t audio_period_frames = 320;
+    uint32_t audio_period_frames = 320;             // 20 ms @ 16 kHz
+    uint32_t audio_buffer_frames = 1280;            // 80 ms (4 periods) @ 16 kHz
+    uint32_t audio_reconnect_interval_ms = 250;     // Auto-reconnect poll interval after USB unplug
 
     // Shared memory IPC settings
     std::string shm_name = "/rk3576_edge_ipc_v1";

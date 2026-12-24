@@ -57,8 +57,18 @@ target_compile_options(edge_vision_core PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(edge_vision_core PUBLIC bytetrack pthread rt)
 
 if(ENABLE_ALSA)
-    target_compile_definitions(edge_vision_core PUBLIC HAVE_ALSA)
-    target_link_libraries(edge_vision_core PUBLIC asound)
+    find_path(ALSA_INCLUDE_DIR alsa/asoundlib.h
+        HINTS /usr/include /usr/local/include)
+    find_library(ALSA_LIB asound
+        HINTS /usr/lib /usr/lib/${CMAKE_LIBRARY_ARCHITECTURE} /usr/local/lib)
+    if(ALSA_INCLUDE_DIR AND ALSA_LIB)
+        message(STATUS "ALSA library found: ${ALSA_LIB} (${ALSA_INCLUDE_DIR})")
+        target_compile_definitions(edge_vision_core PUBLIC HAVE_ALSA)
+        target_include_directories(edge_vision_core PUBLIC ${ALSA_INCLUDE_DIR})
+        target_link_libraries(edge_vision_core PUBLIC ${ALSA_LIB})
+    else()
+        message(STATUS "ENABLE_ALSA=ON requested, but alsa/asoundlib.h or libasound not found; using degraded silence/mock audio path")
+    endif()
 endif()
 if(ENABLE_RKNN)
     find_path(RKNN_INCLUDE_DIR rknn_api.h
