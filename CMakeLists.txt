@@ -14,6 +14,8 @@ add_library(edge_vision_core STATIC
     src/config.cpp
     src/dmabuf_frame.cpp
     src/v4l2_capture.cpp
+    src/mpp_encoder.cpp
+    src/rga_preprocess.cpp
     src/tracker.cpp
     src/npu_worker.cpp
     src/roi_fsm.cpp
@@ -36,10 +38,12 @@ if(ENABLE_RKNN)
 endif()
 if(ENABLE_MPP)
     target_compile_definitions(edge_vision_core PUBLIC HAVE_RK_MPP)
+    target_include_directories(edge_vision_core PUBLIC /usr/include/rockchip)
     target_link_libraries(edge_vision_core PUBLIC rockchip_mpp)
 endif()
 if(ENABLE_RGA)
     target_compile_definitions(edge_vision_core PUBLIC HAVE_RK_RGA)
+    target_include_directories(edge_vision_core PUBLIC /usr/include/rga)
     target_link_libraries(edge_vision_core PUBLIC rga)
 endif()
 if(ENABLE_FFMPEG)

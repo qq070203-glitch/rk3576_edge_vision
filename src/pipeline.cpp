@@ -36,6 +36,7 @@ EdgeVisionPipeline::~EdgeVisionPipeline() {
     audio_.stop();
     npu_worker_.stop();
     recorder_.stop();
+    mpp_encoder_.close();
     v4l2_capture_.stop();
     ipc_.close();
 }
@@ -114,6 +115,39 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         ipc_.append_log(IPC_LOG_INFO, "capture source: mock DmaBufPool");
     }
 
+    use_mpp_ = false;
+    if (use_v4l2_) {
+        std::string mpp_err;
+        if (mpp_encoder_.init(cfg_, cfg_.width, cfg_.height,
+                              v4l2_capture_.hor_stride(), v4l2_capture_.ver_stride(), &mpp_err)) {
+            use_mpp_ = true;
+            ipc_.append_log(IPC_LOG_INFO, std::string("RK MPP HW encoder active: ") +
+                            (cfg_.codec == VideoCodec::H265 ? "H.265" : "H.264") +
+                            " hdr=" + std::to_string(mpp_encoder_.codec_header().size()) + "B");
+        } else {
+            std::fprintf(stderr, "[pipeline] WARN: MPP HW encoder unavailable (%s); using stub packets\n",
+                         mpp_err.c_str());
+        }
+    }
+
+    std::string rga_ver;
+    rga_ok_ = use_v4l2_ && RgaPreprocessor::is_available(&rga_ver);
+    if (rga_ok_) {
+        ipc_.append_log(IPC_LOG_INFO, "RK RGA HW preprocess active");
+    }
+
+    FILE* dump_fp = nullptr;
+    if (!cfg_.dump_stream_path.empty()) {
+        dump_fp = std::fopen(cfg_.dump_stream_path.c_str(), "wb");
+        if (!dump_fp) {
+            std::fprintf(stderr, "[pipeline] WARN: failed to open dump stream %s\n",
+                         cfg_.dump_stream_path.c_str());
+        }
+    }
+    std::vector<uint8_t> rga_rgb_buf;
+    uint64_t rga_ok_frames = 0;
+    uint64_t rga_err_frames = 0;
+
     npu_worker_.start();
     recorder_.start();
     audio_.start();
@@ -172,8 +206,19 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         }
         latency_.capture.record(static_cast<uint32_t>((t_cap1 - t_cap0) / 1000));
 
-        // 2. Preprocess (RGA NV12 zero-copy hook; NO CPU pixel writes!)
+        // 2. Preprocess (RGA HW NV12->RGB888 640x640 for NPU; NO CPU pixel writes to DMA-BUF!)
         uint64_t t_pre0 = mono_ns();
+        if (rga_ok_ && cfg_.enable_npu) {
+            std::string rga_err;
+            if (rga_.nv12_dmabuf_to_rgb888(*frame, 640, 640, &rga_rgb_buf, &rga_err)) {
+                ++rga_ok_frames;
+            } else {
+                ++rga_err_frames;
+                if (rga_err_frames == 1) {
+                    std::fprintf(stderr, "[rga] WARN: %s\n", rga_err.c_str());
+                }
+            }
+        }
         auto tracks = cfg_.enable_npu ? npu_worker_.latest_tracks() : std::vector<TrackedObject>{};
         OverlayMetadata overlay;
         overlay.frame_seq = frame->seq();
@@ -201,9 +246,10 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
             last_mpp_rc_fps = enc_dir.target_fps;
             last_mpp_rc_bitrate = final_bitrate;
             ++mpp_rc_updates;
-#ifdef HAVE_RK_MPP
-            // TODO (RK3576 board): mpp_ctx->mpi->control(mpp_ctx, MPP_ENC_SET_RC_CFG, &rc_cfg)
-#endif
+            if (use_mpp_) {
+                mpp_encoder_.update_rc(last_mpp_rc_fps, last_mpp_rc_bitrate,
+                                       enc_dir.target_gop, enc_dir.idr_min_qp, enc_dir.idr_max_qp);
+            }
             ipc_.append_log(IPC_LOG_INFO, "MPP RC updated dynamically fps=" +
                             std::to_string(last_mpp_rc_fps) + " br=" +
                             std::to_string(last_mpp_rc_bitrate) + "kbps (sensor unchanged)");
@@ -219,11 +265,32 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
             continue;
         }
 
-        // Encode (RK MPP zero-copy hook with VEPU510 dynamic ROI & explicit clear)
+        // Encode (RK MPP zero-copy DMA-BUF encode with VEPU510 dynamic ROI & explicit clear)
         uint64_t t_enc0 = mono_ns();
         ++encoded_seq;
-        bool is_idr = enc_dir.alarm_triggered || (encoded_seq == 1) ||
+        bool force_idr = enc_dir.alarm_triggered || (encoded_seq == 1);
+        bool is_idr = force_idr ||
                       (enc_dir.target_gop > 0 && (encoded_seq % enc_dir.target_gop == 0));
+
+        EncodedPacket pkt;
+        pkt.pts_mono_ns = frame->pts_mono_ns() > 0 ? frame->pts_mono_ns() : t_enc0;
+        pkt.is_audio = false;
+
+        if (use_mpp_) {
+            mpp_encoder_.update_roi(roi);
+            MppEncodedOutput mpp_out;
+            std::string enc_err;
+            if (mpp_encoder_.encode_dmabuf(*frame, force_idr, &mpp_out, &enc_err)) {
+                pkt.data = std::move(mpp_out.data);
+                is_idr = mpp_out.is_idr;
+            } else {
+                std::fprintf(stderr, "[mpp] WARN: encode_dmabuf failed: %s\n", enc_err.c_str());
+            }
+        } else {
+            pkt.data.assign(is_idr ? 2048 : 384, static_cast<uint8_t>(frame_seq & 0xFF));
+        }
+        pkt.is_idr = is_idr;
+
         if (is_idr) {
             ++idr_count;
             if (enc_dir.alarm_triggered) {
@@ -252,13 +319,13 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                 ipc_.publish_alarm(ev);
             }
         }
-        EncodedPacket pkt;
-        pkt.pts_mono_ns = t_enc0;
-        pkt.is_idr = is_idr;
-        pkt.is_audio = false;
-        pkt.data.assign(is_idr ? 2048 : 384, static_cast<uint8_t>(frame_seq & 0xFF));
+        if (dump_fp && !pkt.data.empty()) {
+            std::fwrite(pkt.data.data(), 1, pkt.data.size(), dump_fp);
+        }
         // Mirror NALU payload into in-process async recorder (non-blocking bounded queue)
-        recorder_.enqueue_nonblocking(pkt);
+        if (!pkt.data.empty()) {
+            recorder_.enqueue_nonblocking(pkt);
+        }
         uint64_t t_enc1 = mono_ns();
         latency_.encode.record(static_cast<uint32_t>((t_enc1 - t_enc0) / 1000));
 
@@ -351,10 +418,17 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     audio_.stop();
     npu_worker_.stop();
     recorder_.stop();
+    if (dump_fp) {
+        std::fflush(dump_fp);
+        std::fclose(dump_fp);
+        dump_fp = nullptr;
+    }
+    MppEncoderStats mst = mpp_encoder_.stats();
+    mpp_encoder_.close();
     if (use_v4l2_) {
         V4L2CaptureStats vst = v4l2_capture_.stats();
         v4l2_capture_.stop();
-        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu v4l2_bufs=%u dqbuf=%lu qbuf=%lu qerr=%lu inflight=%u)\n",
+        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu v4l2_bufs=%u dqbuf=%lu qbuf=%lu qerr=%lu inflight=%u mpp=%s mpp_ok=%lu mpp_idr=%lu mpp_kb=%lu mpp_err=%lu rga_ok=%lu rga_err=%lu)\n",
                     static_cast<unsigned long>(frame_seq),
                     static_cast<unsigned long>(encoded_seq),
                     static_cast<unsigned long>(sw_dropped_pre_enc),
@@ -363,7 +437,14 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                     static_cast<unsigned long>(vst.dqbuf_ok),
                     static_cast<unsigned long>(vst.qbuf_ok),
                     static_cast<unsigned long>(vst.qbuf_err),
-                    vst.in_flight);
+                    vst.in_flight,
+                    use_mpp_ ? (cfg_.codec == VideoCodec::H265 ? "H265" : "H264") : "STUB",
+                    static_cast<unsigned long>(mst.frames_encoded),
+                    static_cast<unsigned long>(mst.idr_frames),
+                    static_cast<unsigned long>(mst.bytes_out / 1024ULL),
+                    static_cast<unsigned long>(mst.encode_errors),
+                    static_cast<unsigned long>(rga_ok_frames),
+                    static_cast<unsigned long>(rga_err_frames));
     } else {
         std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu pool=%zu acq=%lu rec=%lu)\n",
                     static_cast<unsigned long>(frame_seq),

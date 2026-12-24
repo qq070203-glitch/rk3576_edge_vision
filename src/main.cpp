@@ -19,6 +19,8 @@ int main(int argc, char** argv) {
     std::string config_path = "config/edge_vision.conf";
     std::string shm_override;
     std::string video_dev_override;
+    std::string codec_override;
+    std::string dump_stream_path;
     int duration_sec = 0;
     bool self_test = false;
 
@@ -30,12 +32,16 @@ int main(int argc, char** argv) {
             shm_override = argv[++i];
         } else if (arg == "--video-dev" && i + 1 < argc) {
             video_dev_override = argv[++i];
+        } else if (arg == "--codec" && i + 1 < argc) {
+            codec_override = argv[++i];
+        } else if (arg == "--dump-stream" && i + 1 < argc) {
+            dump_stream_path = argv[++i];
         } else if (arg == "--duration" && i + 1 < argc) {
             duration_sec = std::atoi(argv[++i]);
         } else if (arg == "--self-test") {
             self_test = true;
         } else if (arg == "--help" || arg == "-h") {
-            std::printf("Usage: %s [--config path] [--shm name] [--video-dev path|auto|mock] [--duration sec] [--self-test]\n", argv[0]);
+            std::printf("Usage: %s [--config path] [--shm name] [--video-dev path|auto|mock] [--codec h264|h265] [--dump-stream path] [--duration sec] [--self-test]\n", argv[0]);
             return 0;
         }
     }
@@ -51,6 +57,14 @@ int main(int argc, char** argv) {
     }
     if (!video_dev_override.empty()) {
         cfg.video_device = video_dev_override;
+    }
+    if (!codec_override.empty()) {
+        cfg.codec = (codec_override == "h265" || codec_override == "hevc")
+                        ? edge_vision::VideoCodec::H265
+                        : edge_vision::VideoCodec::H264;
+    }
+    if (!dump_stream_path.empty()) {
+        cfg.dump_stream_path = dump_stream_path;
     }
 
     edge_vision::EdgeVisionPipeline pipeline(cfg);

@@ -70,6 +70,9 @@ struct EdgeVisionConfig {
     // Shared memory IPC settings
     std::string shm_name = "/rk3576_edge_ipc_v1";
 
+    // Optional debug/verification elementary stream dump path (--dump-stream)
+    std::string dump_stream_path;
+
     static EdgeVisionConfig load_from_file(const std::string& path, bool* ok = nullptr);
     void sanitize();
 };

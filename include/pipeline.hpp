@@ -7,7 +7,9 @@
 #include "dmabuf_frame.hpp"
 #include "ipc_client.hpp"
 #include "latency_tracker.hpp"
+#include "mpp_encoder.hpp"
 #include "npu_worker.hpp"
+#include "rga_preprocess.hpp"
 #include "roi_fsm.hpp"
 #include "v4l2_capture.hpp"
 
@@ -32,6 +34,10 @@ private:
     DmaBufPool dmabuf_pool_;
     V4L2Capture v4l2_capture_;
     bool use_v4l2_ = false;
+    MppEncoder mpp_encoder_;
+    bool use_mpp_ = false;
+    RgaPreprocessor rga_;
+    bool rga_ok_ = false;
     IpcClient ipc_;
     NpuWorker npu_worker_;
     RoiManager roi_mgr_;

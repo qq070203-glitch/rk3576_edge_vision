@@ -137,6 +137,7 @@ public:
 
     DmaBufFrame* get() const { return frame_; }
     DmaBufFrame* operator->() const { return frame_; }
+    DmaBufFrame& operator*() const { return *frame_; }
     explicit operator bool() const { return frame_ != nullptr; }
 
 private:
