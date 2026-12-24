@@ -51,6 +51,23 @@ EdgeVisionPipeline::EdgeVisionPipeline(const EdgeVisionConfig& cfg)
           250U,
           50U
       }),
+      audio_jb_(AudioJitterConfig{
+          cfg.audio_sample_rate,
+          cfg.audio_channels,
+          cfg.audio_period_frames,
+          cfg.audio_jb_min_depth_frames,
+          cfg.audio_jb_initial_depth_frames,
+          cfg.audio_jb_max_depth_frames,
+          cfg.audio_jb_reorder_window_frames,
+          cfg.audio_jb_enable_plc,
+          1U,
+          cfg.audio_jb_max_plc_frames,
+          cfg.audio_jb_fade_samples,
+          3.0,
+          1U,
+          100U,
+          3000
+      }),
       audio_(cfg, nullptr, [this](const AudioFrame& af) {
           audio_frames_seen_.fetch_add(1, std::memory_order_relaxed);
           const size_t in_frames = af.pcm.size() / std::max<uint32_t>(1U, af.channels);
@@ -214,7 +231,8 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
             std::fprintf(av_csv_fp,
                          "elapsed_s,audio_mode,drift_ppm,drift_ms_per_min,resample_ratio,"
                          "av_sync_offset_ms,max_abs_offset_ms,audio_pts_reg,video_pts_reg,"
-                         "rec_v_frm,rec_a_frm,rec_a_pkt,rec_splice_jump_ms,vm_rss_kb,open_fds\n");
+                         "rec_v_frm,rec_a_frm,rec_a_pkt,rec_splice_jump_ms,"
+                         "audio_udp_jitter_ms,audio_udp_loss_pct,vm_rss_kb,open_fds\n");
             std::fflush(av_csv_fp);
         } else {
             std::fprintf(stderr, "[pipeline] WARN: failed to open av_sync CSV %s\n",
@@ -616,9 +634,10 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         tel.audio_mode = static_cast<uint32_t>(audio_.mode());
         tel.audio_xrun_count = audio_.xrun_count();
         tel.av_sync_offset_ms = static_cast<float>(av_offset_ms);
-        // Step 4.3 (UDP Jitter Buffer) intentionally left untouched in Step 4.2.
-        tel.audio_udp_jitter_ms = 0.0f;
-        tel.audio_udp_loss_pct = 0.0f;
+        // Step 4.3: stays 0.0f when standalone UDP Jitter Buffer is inactive (local-only mode).
+        const AudioJitterStats jb_st = audio_jb_.stats();
+        tel.audio_udp_jitter_ms = jb_st.active ? jb_st.audio_udp_jitter_ms : 0.0f;
+        tel.audio_udp_loss_pct = jb_st.active ? jb_st.audio_udp_loss_pct : 0.0f;
 
         read_proc_stats(&tel.vm_rss_kb, &tel.open_fds, &tel.soc_temp_c);
         tel.self_test_active = self_test_active ? 1U : 0U;
@@ -632,7 +651,7 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
             const RecorderStats rec_csv = recorder_.stats();
             const double elapsed_s = static_cast<double>(t_str1 - start_ns) / 1e9;
             std::fprintf(av_csv_fp,
-                         "%.2f,%u,%.2f,%.4f,%.8f,%.3f,%.3f,%lu,%lu,%lu,%lu,%lu,%.3f,%u,%u\n",
+                         "%.2f,%u,%.2f,%.4f,%.8f,%.3f,%.3f,%lu,%lu,%lu,%lu,%lu,%.3f,%.3f,%.3f,%u,%u\n",
                          elapsed_s,
                          tel.audio_mode,
                          avst_csv.drift_ppm,
@@ -646,6 +665,8 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                          static_cast<unsigned long>(rec_csv.audio_frames_written),
                          static_cast<unsigned long>(rec_csv.audio_packets_muxed),
                          rec_csv.max_splice_jump_ms,
+                         tel.audio_udp_jitter_ms,
+                         tel.audio_udp_loss_pct,
                          tel.vm_rss_kb,
                          tel.open_fds);
             std::fflush(av_csv_fp);
@@ -685,6 +706,7 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     AudioStats ast = audio_.stats();
     audio_.stop();
     const AvSyncStats avst = av_sync_.stats();
+    const AudioJitterStats jbst = audio_jb_.stats();
     NpuStats nst = npu_worker_.stats();
     npu_worker_.stop();
     recorder_.stop();
@@ -708,7 +730,7 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     if (use_v4l2_) {
         V4L2CaptureStats vst = v4l2_capture_.stats();
         v4l2_capture_.stop();
-        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (bp_drop=%lu sw_drop=%lu pts_reg=%lu max_pts_gap_ms=%lu mpp_rc_upd=%lu v4l2_bufs=%u dqbuf=%lu qbuf=%lu qerr=%lu inflight=%u mpp=%s mpp_ok=%lu mpp_idr=%lu mpp_kb=%lu mpp_err=%lu rga_ok=%lu rga_err=%lu rga_zc=%d zlm_port=%u zlm_frm=%lu zlm_nalu=%lu rknn_hw=%d rknn_cores=%u rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu rknn_err=%lu rknn_c0=%lu rknn_c1=%lu tracker_active_tracks=%u roi_updates_total=%lu roi_throttled_total=%lu roi_apply_err_cnt=%lu rec_ffmpeg=%d rec_files=%lu rec_drop=%lu rec_fsync_file=%lu rec_fsync_dir=%lu rec_fsync_err=%lu rec_mux_err=%lu rec_write_ms=%u rec_a_trk=%d rec_a_frm=%lu rec_a_pkt=%lu rec_splice_ms=%.2f audio_hw=%d audio_mode=%d audio_dev=%s audio_pcm=%lu audio_sil=%lu audio_xrun=%lu audio_unplug=%lu audio_reconn=%lu audio_xrun_us=%lu audio_reconn_ms=%lu audio_pts_reg=%lu audio_max_gap_ms=%lu audio_realloc=%lu av_off_ms=%.2f av_max_off_ms=%.2f drift_ppm=%.2f resample_ratio=%.6f av_a_reg=%lu av_v_reg=%lu)\n",
+        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (bp_drop=%lu sw_drop=%lu pts_reg=%lu max_pts_gap_ms=%lu mpp_rc_upd=%lu v4l2_bufs=%u dqbuf=%lu qbuf=%lu qerr=%lu inflight=%u mpp=%s mpp_ok=%lu mpp_idr=%lu mpp_kb=%lu mpp_err=%lu rga_ok=%lu rga_err=%lu rga_zc=%d zlm_port=%u zlm_frm=%lu zlm_nalu=%lu rknn_hw=%d rknn_cores=%u rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu rknn_err=%lu rknn_c0=%lu rknn_c1=%lu tracker_active_tracks=%u roi_updates_total=%lu roi_throttled_total=%lu roi_apply_err_cnt=%lu rec_ffmpeg=%d rec_files=%lu rec_drop=%lu rec_fsync_file=%lu rec_fsync_dir=%lu rec_fsync_err=%lu rec_mux_err=%lu rec_write_ms=%u rec_a_trk=%d rec_a_frm=%lu rec_a_pkt=%lu rec_splice_ms=%.2f audio_hw=%d audio_mode=%d audio_dev=%s audio_pcm=%lu audio_sil=%lu audio_xrun=%lu audio_unplug=%lu audio_reconn=%lu audio_xrun_us=%lu audio_reconn_ms=%lu audio_pts_reg=%lu audio_max_gap_ms=%lu audio_realloc=%lu av_off_ms=%.2f av_max_off_ms=%.2f drift_ppm=%.2f resample_ratio=%.6f av_a_reg=%lu av_v_reg=%lu jb_active=%d jb_jit_ms=%.2f jb_loss_pct=%.2f)\n",
                     static_cast<unsigned long>(cap_mb.cap_seq.load(std::memory_order_relaxed)),
                     static_cast<unsigned long>(encoded_seq),
                     static_cast<unsigned long>(cap_mb.bp_drops.load(std::memory_order_relaxed)),
@@ -775,9 +797,12 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                     avst.drift_ppm,
                     avst.resample_ratio,
                     static_cast<unsigned long>(avst.audio_pts_regressions),
-                    static_cast<unsigned long>(avst.video_pts_regressions));
+                    static_cast<unsigned long>(avst.video_pts_regressions),
+                    jbst.active ? 1 : 0,
+                    jbst.active ? jbst.audio_udp_jitter_ms : 0.0f,
+                    jbst.active ? jbst.audio_udp_loss_pct : 0.0f);
     } else {
-        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu pool=%zu acq=%lu rec=%lu rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu tracker_active_tracks=%u roi_updates_total=%lu roi_throttled_total=%lu roi_apply_err_cnt=%lu rec_ffmpeg=%d rec_files=%lu rec_drop=%lu rec_fsync_file=%lu rec_fsync_dir=%lu rec_fsync_err=%lu rec_write_ms=%u rec_a_frm=%lu rec_splice_ms=%.2f audio_hw=%d audio_mode=%d audio_dev=%s audio_pcm=%lu audio_sil=%lu audio_xrun=%lu audio_unplug=%lu audio_reconn=%lu audio_pts_reg=%lu audio_realloc=%lu av_off_ms=%.2f av_max_off_ms=%.2f drift_ppm=%.2f resample_ratio=%.6f av_a_reg=%lu av_v_reg=%lu)\n",
+        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu pool=%zu acq=%lu rec=%lu rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu tracker_active_tracks=%u roi_updates_total=%lu roi_throttled_total=%lu roi_apply_err_cnt=%lu rec_ffmpeg=%d rec_files=%lu rec_drop=%lu rec_fsync_file=%lu rec_fsync_dir=%lu rec_fsync_err=%lu rec_write_ms=%u rec_a_frm=%lu rec_splice_ms=%.2f audio_hw=%d audio_mode=%d audio_dev=%s audio_pcm=%lu audio_sil=%lu audio_xrun=%lu audio_unplug=%lu audio_reconn=%lu audio_pts_reg=%lu audio_realloc=%lu av_off_ms=%.2f av_max_off_ms=%.2f drift_ppm=%.2f resample_ratio=%.6f av_a_reg=%lu av_v_reg=%lu jb_active=%d jb_jit_ms=%.2f jb_loss_pct=%.2f)\n",
                     static_cast<unsigned long>(frame_seq),
                     static_cast<unsigned long>(encoded_seq),
                     static_cast<unsigned long>(sw_dropped_pre_enc),
@@ -817,7 +842,10 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                     avst.drift_ppm,
                     avst.resample_ratio,
                     static_cast<unsigned long>(avst.audio_pts_regressions),
-                    static_cast<unsigned long>(avst.video_pts_regressions));
+                    static_cast<unsigned long>(avst.video_pts_regressions),
+                    jbst.active ? 1 : 0,
+                    jbst.active ? jbst.audio_udp_jitter_ms : 0.0f,
+                    jbst.active ? jbst.audio_udp_loss_pct : 0.0f);
     }
     return 0;
 }

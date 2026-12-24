@@ -1,5 +1,6 @@
 #include "async_recorder.hpp"
 #include "audio_capture.hpp"
+#include "audio_jitter_buffer.hpp"
 #include "av_sync.hpp"
 #include "config.hpp"
 #include "dmabuf_frame.hpp"
@@ -1204,6 +1205,202 @@ void test_async_recorder_dual_track_prerecord_splice() {
                 st.last_session_av_offset_ms);
 }
 
+void test_audio_jitter_buffer_state_machine_and_wrap() {
+    AudioJitterConfig cfg;
+    cfg.sample_rate = 16000;
+    cfg.channels = 1;
+    cfg.frame_samples = 320;
+    cfg.min_depth_frames = 2;
+    cfg.initial_depth_frames = 3;
+    cfg.max_depth_frames = 12;
+    cfg.reorder_window_frames = 16;
+    cfg.enable_plc = true;
+    cfg.max_plc_frames = 3;
+    cfg.fade_samples = 64;
+
+    AudioJitterBuffer jb(cfg);
+    // Inactive default semantics: must report 0.0f jitter/loss so local pipeline isn't polluted.
+    {
+        const AudioJitterStats st0 = jb.stats();
+        assert(!st0.active);
+        assert(st0.audio_udp_jitter_ms == 0.0f);
+        assert(st0.audio_udp_loss_pct == 0.0f);
+    }
+
+    auto make_pcm = [](int16_t val) {
+        return std::vector<int16_t>(320, val);
+    };
+    AudioJitterOutput out;
+    out.pcm.reserve(320);
+
+    // 16-bit sequence wrap-around: 65533, 65534, 65535, 0, 1, 2
+    // Inject duplicate (65534) and in-window out-of-order (1 before 0).
+    uint64_t t = 1000000000ULL;
+    const uint64_t kFrameNs = 20000000ULL;
+    auto push_seq = [&](uint16_t seq, int16_t amp, uint64_t arr_ns) {
+        auto pcm = make_pcm(amp);
+        AudioJitterPacket p;
+        p.seq = seq;
+        p.arrival_mono_ns = arr_ns;
+        p.sender_ts_ns = arr_ns;
+        p.pcm = pcm.data();
+        p.frame_samples = 320;
+        return jb.push(p);
+    };
+
+    assert(push_seq(65533, 1000, t + 0 * kFrameNs) == AudioJitterStatus::OK);
+    assert(push_seq(65534, 2000, t + 1 * kFrameNs) == AudioJitterStatus::OK);
+    assert(push_seq(65534, 2000, t + 1 * kFrameNs) == AudioJitterStatus::DUPLICATE);
+    // Not primed yet (2 < 3)
+    assert(!jb.pop(t + 1 * kFrameNs, &out));
+    assert(push_seq(65535, 3000, t + 2 * kFrameNs) == AudioJitterStatus::OK);
+    assert(push_seq(1, 5000, t + 4 * kFrameNs) == AudioJitterStatus::OK);
+    assert(push_seq(0, 4000, t + 3 * kFrameNs) == AudioJitterStatus::OK); // Reordered in window!
+    assert(push_seq(2, 6000, t + 5 * kFrameNs) == AudioJitterStatus::OK);
+
+    uint64_t prev_pts = 0;
+    const int16_t expected_amps[] = {1000, 2000, 3000, 4000, 5000, 6000};
+    const uint16_t expected_seqs[] = {65533, 65534, 65535, 0, 1, 2};
+    for (size_t i = 0; i < 6; ++i) {
+        assert(jb.pop(t + (i + 3) * kFrameNs, &out));
+        assert(out.seq == expected_seqs[i]);
+        assert(!out.is_concealed);
+        assert(out.pcm[0] == expected_amps[i]);
+        if (prev_pts > 0) assert(out.pts_mono_ns > prev_pts);
+        prev_pts = out.pts_mono_ns;
+    }
+
+    // Late packet behind playout_seq_ (now expecting 3) must be dropped & counted.
+    assert(push_seq(1, 9999, t + 9 * kFrameNs) == AudioJitterStatus::LATE);
+
+    // Trigger 5 consecutive lost frames (3..7): PLC fade-out -> attenuated -> pure silence.
+    for (int i = 0; i < 5; ++i) {
+        assert(jb.pop(t + (10 + i) * kFrameNs, &out));
+        assert(out.is_concealed);
+        assert(out.pts_mono_ns > prev_pts);
+        prev_pts = out.pts_mono_ns;
+        if (i < 3) {
+            assert(!out.is_silence); // PLC attenuated decay
+        } else {
+            assert(out.is_silence);
+            assert(out.pcm[0] == 0);
+        }
+    }
+
+    // Recovery packet (seq 8): short-window fade-in must ramp from < full amplitude to full amplitude.
+    assert(push_seq(8, 10000, t + 15 * kFrameNs) == AudioJitterStatus::OK);
+    assert(jb.pop(t + 16 * kFrameNs, &out));
+    assert(!out.is_concealed);
+    assert(out.pcm[0] > 0 && out.pcm[0] < 10000);
+    assert(out.pcm[319] == 10000);
+    assert(out.pts_mono_ns > prev_pts);
+
+    // Extreme sequence jump must resync cleanly instead of wedging window.
+    assert(push_seq(10000, 7777, t + 20 * kFrameNs) == AudioJitterStatus::RESYNC);
+
+    const AudioJitterStats st = jb.stats();
+    assert(st.active);
+    assert(st.packets_duplicate == 1);
+    assert(st.packets_reordered == 1);
+    assert(st.packets_late == 1);
+    assert(st.plc_frames == 3);
+    assert(st.silence_frames == 2);
+    assert(st.resync_count == 1);
+    assert(st.pts_regressions == 0);
+    assert(st.pcm_buffer_reallocs == 0);
+    std::printf("[PASS] AudioJitterBuffer wrap/dup/reorder/late/PLC-fade/resync/inactive-semantics\n");
+}
+
+void test_audio_jitter_buffer_adaptive_watermark_and_mt() {
+    AudioJitterConfig cfg;
+    cfg.sample_rate = 16000;
+    cfg.channels = 1;
+    cfg.frame_samples = 320;
+    cfg.min_depth_frames = 2;
+    cfg.initial_depth_frames = 2;
+    cfg.max_depth_frames = 12;
+    cfg.reorder_window_frames = 16;
+    cfg.shrink_stable_frames = 50; // 1.0 s stable window for fast deterministic test
+
+    AudioJitterBuffer jb(cfg);
+    std::vector<int16_t> pcm(320, 4096);
+    AudioJitterOutput out;
+    out.pcm.reserve(320);
+
+    const uint64_t kFrameNs = 20000000ULL;
+    uint16_t seq = 0;
+    uint64_t send_ns = kFrameNs;
+
+    // 1) Inject +/-40 ms jitter burst for 100 frames (2 s <= 5 s): watermark must grow quickly.
+    for (int i = 0; i < 100; ++i) {
+        const int64_t jit_ns = ((i % 2) == 0) ? 40000000LL : -40000000LL;
+        AudioJitterPacket p;
+        p.seq = seq++;
+        p.sender_ts_ns = send_ns;
+        p.arrival_mono_ns = static_cast<uint64_t>(static_cast<int64_t>(send_ns) + jit_ns);
+        p.pcm = pcm.data();
+        p.frame_samples = 320;
+        jb.push(p);
+        jb.pop(send_ns, &out);
+        send_ns += kFrameNs;
+    }
+    const AudioJitterStats st_peak = jb.stats();
+    assert(st_peak.depth_grows >= 1);
+    assert(st_peak.target_depth_frames > cfg.initial_depth_frames);
+    assert(st_peak.audio_udp_jitter_ms > 15.0f);
+
+    // 2) Return to clean pacing: watermark must smoothly shrink back down.
+    for (int i = 0; i < 250; ++i) {
+        AudioJitterPacket p;
+        p.seq = seq++;
+        p.sender_ts_ns = send_ns;
+        p.arrival_mono_ns = send_ns;
+        p.pcm = pcm.data();
+        p.frame_samples = 320;
+        jb.push(p);
+        jb.pop(send_ns, &out);
+        send_ns += kFrameNs;
+    }
+    const AudioJitterStats st_rec = jb.stats();
+    assert(st_rec.depth_shrinks >= 1);
+    assert(st_rec.target_depth_frames < st_peak.target_depth_frames);
+    assert(st_rec.pts_regressions == 0);
+    assert(st_rec.pcm_buffer_reallocs == 0);
+
+    // 3) Multi-thread push/pop/stats stress for TSan verification.
+    jb.reset();
+    std::atomic<bool> done{false};
+    std::thread producer([&]() {
+        for (uint16_t s = 0; s < 1000; ++s) {
+            AudioJitterPacket p;
+            p.seq = s;
+            p.sender_ts_ns = (static_cast<uint64_t>(s) + 1ULL) * kFrameNs;
+            p.arrival_mono_ns = p.sender_ts_ns + ((s % 5 == 0) ? 10000000ULL : 0ULL);
+            p.pcm = pcm.data();
+            p.frame_samples = 320;
+            jb.push(p);
+        }
+        done.store(true, std::memory_order_release);
+    });
+    std::thread consumer([&]() {
+        AudioJitterOutput local_out;
+        local_out.pcm.reserve(320);
+        uint64_t clk = kFrameNs;
+        while (!done.load(std::memory_order_acquire)) {
+            jb.pop(clk, &local_out);
+            clk += kFrameNs;
+        }
+        (void)jb.stats();
+    });
+    producer.join();
+    consumer.join();
+    const AudioJitterStats st_mt = jb.stats();
+    assert(st_mt.pts_regressions == 0);
+    assert(st_mt.pcm_buffer_reallocs == 0);
+    std::printf("[PASS] AudioJitterBuffer adaptive watermark (grow=%zu->%zu shrink=%zu) & MT TSan stress\n",
+                cfg.initial_depth_frames, st_peak.target_depth_frames, st_rec.target_depth_frames);
+}
+
 int main() {
     test_config_switches();
     test_dmabuf_refcount_and_no_cpu_write();
@@ -1217,6 +1414,8 @@ int main() {
     test_async_recorder_pool_and_fdatasync();
     test_audio_device_name_matching();
     test_audio_xrun_hotplug_silence_and_reconnect();
+    test_audio_jitter_buffer_state_machine_and_wrap();
+    test_audio_jitter_buffer_adaptive_watermark_and_mt();
     test_av_sync_clock_drift_and_resampling();
     test_async_recorder_dual_track_prerecord_splice();
     test_ipc_abi_mismatch_rejected();

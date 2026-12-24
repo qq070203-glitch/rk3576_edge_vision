@@ -49,6 +49,7 @@ add_library(edge_vision_core STATIC
     src/roi_fsm.cpp
     src/async_recorder.cpp
     src/audio_capture.cpp
+    src/audio_jitter_buffer.cpp
     src/av_sync.cpp
     src/ipc_client.cpp
     src/pipeline.cpp
@@ -136,6 +137,10 @@ target_link_libraries(edge_vision PRIVATE edge_vision_core)
 
 add_executable(test_edge_vision_core src/test_core.cpp)
 target_link_libraries(test_edge_vision_core PRIVATE edge_vision_core)
+
+add_executable(bench_audio_jb src/bench_audio_jb.cpp)
+target_link_libraries(bench_audio_jb PRIVATE edge_vision_core)
+target_compile_options(bench_audio_jb PRIVATE -Wall -Wextra -Werror)
 
 if(EDGE_VISION_FFMPEG_RPATH)
     # Use DT_RPATH (--disable-new-dtags) so transitive dependencies of libavformat

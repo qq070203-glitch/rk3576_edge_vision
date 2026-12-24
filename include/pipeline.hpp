@@ -3,6 +3,7 @@
 
 #include "async_recorder.hpp"
 #include "audio_capture.hpp"
+#include "audio_jitter_buffer.hpp"
 #include "av_sync.hpp"
 #include "config.hpp"
 #include "dmabuf_frame.hpp"
@@ -37,6 +38,7 @@ public:
     }
     RecorderStats recorder_stats() const { return recorder_.stats(); }
     AvSyncStats av_sync_stats() const { return av_sync_.stats(); }
+    AudioJitterStats audio_jitter_stats() const { return audio_jb_.stats(); }
 
 private:
     void read_proc_stats(uint32_t* rss_kb, uint32_t* open_fds, float* temp_c) const;
@@ -59,6 +61,7 @@ private:
     AlarmEventCallback alarm_event_cb_;
     AsyncRecorder recorder_;
     AvSyncController av_sync_;
+    AudioJitterBuffer audio_jb_;
     SyncedAudioOutput audio_sync_out_;
     AudioCapture audio_;
     FiveNodeLatencyTracker latency_;

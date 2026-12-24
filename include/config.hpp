@@ -90,6 +90,15 @@ struct EdgeVisionConfig {
     float av_sync_max_comp_ppm = 2000.0f;
     float av_sync_deadband_ms = 2.0f;
 
+    // Standalone audio UDP Jitter Buffer settings (Step 4.3)
+    size_t audio_jb_min_depth_frames = 2;
+    size_t audio_jb_initial_depth_frames = 3;
+    size_t audio_jb_max_depth_frames = 12;
+    size_t audio_jb_reorder_window_frames = 16;
+    bool audio_jb_enable_plc = true;
+    uint32_t audio_jb_max_plc_frames = 3;
+    uint32_t audio_jb_fade_samples = 64;
+
     // Shared memory IPC settings
     std::string shm_name = "/rk3576_edge_ipc_v1";
 
