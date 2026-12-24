@@ -488,11 +488,6 @@ DetectionResult NpuWorker::latest_detection() const {
     return latest_detection_;
 }
 
-std::vector<TrackedObject> NpuWorker::latest_tracks() const {
-    std::lock_guard<std::mutex> lock(result_mutex_);
-    return latest_tracks_;
-}
-
 IpcNodeLatency NpuWorker::latency_snapshot() const {
     std::lock_guard<std::mutex> lock(stats_mutex_);
     return infer_latency_.snapshot();
@@ -704,7 +699,6 @@ void NpuWorker::worker_loop(int core_idx) {
                 res.src_height = src_h;
                 res.boxes = dets;
                 latest_detection_ = std::move(res);
-                latest_tracks_ = tracker_.update(dets);
             }
         }
     }

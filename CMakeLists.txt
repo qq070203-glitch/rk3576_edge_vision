@@ -11,6 +11,32 @@ option(ENABLE_FFMPEG "Enable libavformat fMP4/TS muxer" OFF)
 option(ENABLE_ZLM    "Enable ZLMediaKit RTSP C SDK (libmk_api)" OFF)
 option(ENABLE_ALSA   "Enable ALSA USB audio capture" ON)
 
+find_path(EIGEN3_INCLUDE_DIR Eigen/Core
+    HINTS
+        /usr/include/eigen3
+        /usr/local/include/eigen3
+        $ENV{HOME}/local/usr/include/eigen3
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/eigen3
+)
+if(NOT EIGEN3_INCLUDE_DIR)
+    message(FATAL_ERROR "Eigen3 headers not found. Install libeigen3-dev or set EIGEN3_INCLUDE_DIR.")
+endif()
+message(STATUS "Eigen3 headers found: ${EIGEN3_INCLUDE_DIR}")
+
+add_library(bytetrack STATIC
+    third_party/ByteTrack-cpp/src/BYTETracker.cpp
+    third_party/ByteTrack-cpp/src/KalmanFilter.cpp
+    third_party/ByteTrack-cpp/src/Object.cpp
+    third_party/ByteTrack-cpp/src/Rect.cpp
+    third_party/ByteTrack-cpp/src/STrack.cpp
+    third_party/ByteTrack-cpp/src/lapjv.cpp
+)
+target_include_directories(bytetrack SYSTEM PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ByteTrack-cpp/include
+    ${EIGEN3_INCLUDE_DIR}
+)
+target_compile_options(bytetrack PRIVATE -O2)
+
 add_library(edge_vision_core STATIC
     src/config.cpp
     src/dmabuf_frame.cpp
@@ -28,7 +54,7 @@ add_library(edge_vision_core STATIC
 )
 target_include_directories(edge_vision_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_options(edge_vision_core PRIVATE -Wall -Wextra -Werror)
-target_link_libraries(edge_vision_core PUBLIC pthread rt)
+target_link_libraries(edge_vision_core PUBLIC bytetrack pthread rt)
 
 if(ENABLE_ALSA)
     target_compile_definitions(edge_vision_core PUBLIC HAVE_ALSA)

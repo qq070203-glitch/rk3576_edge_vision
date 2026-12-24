@@ -9,11 +9,13 @@
 #include <atomic>
 #include <cassert>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
+#include <limits>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <thread>
@@ -564,13 +566,166 @@ void test_dmabuf_custom_reclaimer_and_stride() {
     std::printf("[PASS] DmaBufFrame custom V4L2 reclaimer & stride metadata\n");
 }
 
+void test_bytetrack_monotonic_dedup_and_stability() {
+    ByteTrackConfig bcfg;
+    bcfg.frame_rate = 25;
+    bcfg.track_buffer = 30;
+    bcfg.track_thresh = 0.40f;
+    bcfg.high_thresh = 0.50f;
+    bcfg.match_thresh = 0.80f;
+    ByteTrackAdapter tracker(bcfg);
+
+    // Frame 0 must be ignored
+    bool consumed = true;
+    auto t0 = tracker.update(0, 0, {}, &consumed);
+    assert(!consumed && t0.empty() && tracker.consumed_frames() == 0);
+
+    // Feed 5 monotonic frames with a moving target + 1 invalid NaN/zero box
+    int stable_id = -1;
+    for (uint64_t seq = 1; seq <= 5; ++seq) {
+        DetectionBox valid{200.0f + static_cast<float>(seq) * 8.0f, 180.0f, 120.0f, 240.0f, 0.88f, 2};
+        DetectionBox invalid_nan{std::numeric_limits<float>::quiet_NaN(), 10.0f, 50.0f, 50.0f, 0.9f, 0};
+        DetectionBox invalid_zero{100.0f, 100.0f, 0.0f, 40.0f, 0.9f, 0};
+        uint64_t pts = seq * 40000000ULL;
+
+        const auto& tracks = tracker.update(seq, pts, {valid, invalid_nan, invalid_zero}, &consumed);
+        assert(consumed);
+        assert(tracks.size() == 1);
+        assert(tracks[0].class_id == 2);
+        assert(tracks[0].pts_mono_ns == pts);
+        assert(tracks[0].frame_seq == seq);
+        if (stable_id < 0) {
+            stable_id = tracks[0].track_id;
+        } else {
+            assert(tracks[0].track_id == stable_id);
+        }
+
+        // Duplicate and out-of-order frame_seq must be skipped without advancing Kalman state
+        const auto& dup_tracks = tracker.update(seq, pts, {valid}, &consumed);
+        assert(!consumed);
+        assert(dup_tracks.size() == 1 && dup_tracks[0].track_id == stable_id);
+        if (seq > 1) {
+            const auto& old_tracks = tracker.update(seq - 1, pts - 40000000ULL, {}, &consumed);
+            assert(!consumed);
+            assert(old_tracks.size() == 1 && old_tracks[0].track_id == stable_id);
+        }
+    }
+
+    assert(tracker.consumed_frames() == 5);
+    assert(tracker.skipped_duplicates() >= 6);
+    assert(tracker.active_tracks() == 1);
+    std::printf("[PASS] ByteTrack monotonic frame_seq dedup, ID stability & invalid box filtering\n");
+}
+
+void test_roi_controller_clip_deadband_throttle_and_fallback() {
+    EdgeVisionConfig cfg;
+    cfg.enable_roi = true;
+    cfg.codec = VideoCodec::H264;
+    cfg.width = 1920;
+    cfg.height = 1080;
+    cfg.roi_max_count = 8;
+    cfg.roi_predict_frames = 0;
+    cfg.roi_min_update_interval_ms = 100;
+    cfg.roi_deadband_iou = 0.85f;
+    cfg.roi_deadband_shift_px = 16;
+    cfg.roi_stale_timeout_ms = 500;
+
+    RoiController ctrl(cfg);
+
+    int apply_calls = 0;
+    RoiConfig last_pushed;
+    bool inject_fail = false;
+    auto mock_apply = [&](const RoiConfig& r) -> bool {
+        ++apply_calls;
+        if (inject_fail) return false;
+        last_pushed = r;
+        return true;
+    };
+
+    const uint64_t kMs = 1000000ULL;
+
+    // 1. Coordinate mapping (640x360 -> 1920x1080 = 3x) + out-of-bounds clipping + zero/NaN filter
+    TrackedObject oob_track;
+    oob_track.track_id = 1;
+    oob_track.x = -20.0f;  // clipped to 0
+    oob_track.y = 320.0f;  // 960 in 1080p
+    oob_track.w = 100.0f;  // 300 -> x2=240
+    oob_track.h = 80.0f;   // 240 -> clipped at 1080
+    oob_track.score = 0.90f;
+
+    TrackedObject bad_zero;
+    bad_zero.track_id = 2;
+    bad_zero.x = 100.0f;
+    bad_zero.y = 100.0f;
+    bad_zero.w = 0.0f;
+    bad_zero.h = 50.0f;
+    bad_zero.score = 0.95f;
+
+    bool applied = ctrl.evaluate_and_apply({oob_track, bad_zero}, 640, 360, 1000 * kMs, 990 * kMs, mock_apply);
+    assert(applied && apply_calls == 1);
+    assert(!last_pushed.explicit_clear && last_pushed.regions.size() == 1);
+    assert(last_pushed.regions[0].x >= 0 && last_pushed.regions[0].y >= 0);
+    assert(last_pushed.regions[0].w > 0 && last_pushed.regions[0].h > 0);
+    assert(last_pushed.regions[0].x + last_pushed.regions[0].w <= 1920);
+    assert(last_pushed.regions[0].y + last_pushed.regions[0].h <= 1080);
+
+    // 2. Minimum update interval throttling (only 30 ms elapsed, even with large move)
+    TrackedObject moved = oob_track;
+    moved.x = 200.0f;
+    moved.y = 100.0f;
+    applied = ctrl.evaluate_and_apply({moved}, 640, 360, 1030 * kMs, 1020 * kMs, mock_apply);
+    assert(!applied && apply_calls == 1);
+    assert(ctrl.stats().roi_throttled_total == 1);
+
+    // 3. Past interval (120 ms), tiny jitter within deadband -> throttled
+    TrackedObject tiny_jitter = oob_track;
+    tiny_jitter.x = -19.0f;
+    applied = ctrl.evaluate_and_apply({tiny_jitter}, 640, 360, 1120 * kMs, 1110 * kMs, mock_apply);
+    assert(!applied && apply_calls == 1);
+    assert(ctrl.stats().roi_throttled_total == 2);
+
+    // 4. Past interval + meaningful move -> applied
+    applied = ctrl.evaluate_and_apply({moved}, 640, 360, 1150 * kMs, 1140 * kMs, mock_apply);
+    assert(applied && apply_calls == 2);
+    assert(ctrl.stats().roi_updates_total == 2);
+
+    // 5. Apply error increments roi_apply_err_cnt without corrupting last_applied_roi
+    inject_fail = true;
+    TrackedObject moved2 = moved;
+    moved2.x = 350.0f;
+    applied = ctrl.evaluate_and_apply({moved2}, 640, 360, 1300 * kMs, 1290 * kMs, mock_apply);
+    assert(!applied && apply_calls == 3);
+    assert(ctrl.stats().roi_apply_err_cnt == 1);
+    inject_fail = false;
+
+    // 6. Stale detection timeout (>= 500 ms) immediately triggers explicit_clear fallback
+    applied = ctrl.evaluate_and_apply({moved}, 640, 360, 1850 * kMs, 1300 * kMs, mock_apply);
+    assert(applied && apply_calls == 4);
+    assert(last_pushed.explicit_clear && last_pushed.regions.empty());
+
+    // 7. Subsequent empty/stale frames do NOT re-push duplicate clear
+    applied = ctrl.evaluate_and_apply({}, 640, 360, 1900 * kMs, 1300 * kMs, mock_apply);
+    assert(!applied && apply_calls == 4);
+    assert(ctrl.stats().roi_throttled_total == 3);
+
+    // 8. Re-acquire target, then immediate empty tracks -> immediate clear (bypasses min interval)
+    applied = ctrl.evaluate_and_apply({moved}, 640, 360, 2000 * kMs, 1990 * kMs, mock_apply);
+    assert(applied && !last_pushed.explicit_clear);
+    applied = ctrl.evaluate_and_apply({}, 640, 360, 2020 * kMs, 2010 * kMs, mock_apply);
+    assert(applied && last_pushed.explicit_clear && last_pushed.regions.empty());
+
+    std::printf("[PASS] RoiController mapping/clip, deadband/interval throttle, err_cnt & stale/empty clear\n");
+}
+
 int main() {
     test_config_switches();
     test_dmabuf_refcount_and_no_cpu_write();
     test_dmabuf_custom_reclaimer_and_stride();
     test_npu_mailbox_drop_old_keep_new();
     test_dual_core_npu_pool_slow_consumer_and_stats();
+    test_bytetrack_monotonic_dedup_and_stability();
     test_roi_merge_cap_align_and_clear();
+    test_roi_controller_clip_deadband_throttle_and_fallback();
     test_fsm_event_bitrate_and_decimator();
     test_async_recorder_pool_and_fdatasync();
     test_audio_xrun_and_disconnect_degrade();

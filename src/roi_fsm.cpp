@@ -42,6 +42,13 @@ RoiConfig RoiManager::build_roi_config(const std::vector<TrackedObject>& tracks)
     std::vector<RawBox> boxes;
     boxes.reserve(tracks.size());
     for (const auto& t : tracks) {
+        if (!std::isfinite(t.x) || !std::isfinite(t.y) ||
+            !std::isfinite(t.w) || !std::isfinite(t.h) ||
+            !std::isfinite(t.vx) || !std::isfinite(t.vy) ||
+            !std::isfinite(t.score)) {
+            continue;
+        }
+        if (t.w <= 0.0f || t.h <= 0.0f) continue;
         float px = t.x + t.vx * static_cast<float>(predict_frames_);
         float py = t.y + t.vy * static_cast<float>(predict_frames_);
         float x1 = std::clamp(px, 0.0f, static_cast<float>(frame_w_));
@@ -91,6 +98,10 @@ RoiConfig RoiManager::build_roi_config(const std::vector<TrackedObject>& tracks)
     const int align = out.alignment;
     const int max_w = align_down(frame_w_, align);
     const int max_h = align_down(frame_h_, align);
+    if (max_w < align || max_h < align) {
+        out.explicit_clear = true;
+        return out;
+    }
 
     out.regions.reserve(merged.size());
     for (const auto& m : merged) {
@@ -118,6 +129,126 @@ RoiConfig RoiManager::build_roi_config(const std::vector<TrackedObject>& tracks)
 
     out.explicit_clear = out.regions.empty();
     return out;
+}
+
+RoiController::RoiController(const EdgeVisionConfig& cfg)
+    : roi_mgr_(cfg),
+      enable_roi_(cfg.enable_roi),
+      codec_(cfg.codec),
+      frame_w_(cfg.width),
+      frame_h_(cfg.height),
+      min_update_interval_ns_(static_cast<uint64_t>(std::max(0, cfg.roi_min_update_interval_ms)) * 1000000ULL),
+      deadband_iou_(std::clamp(cfg.roi_deadband_iou, 0.0f, 1.0f)),
+      deadband_shift_px_(std::max(0, cfg.roi_deadband_shift_px)),
+      stale_timeout_ns_(static_cast<uint64_t>(std::max(50, cfg.roi_stale_timeout_ms)) * 1000000ULL) {
+    last_applied_roi_.alignment = RoiManager::alignment_for_codec(codec_);
+    last_applied_roi_.explicit_clear = true;
+}
+
+void RoiController::reset() {
+    has_applied_ = false;
+    last_apply_mono_ns_ = 0;
+    last_applied_roi_ = RoiConfig{};
+    last_applied_roi_.alignment = RoiManager::alignment_for_codec(codec_);
+    last_applied_roi_.explicit_clear = true;
+    stats_ = RoiControllerStats{};
+}
+
+bool RoiController::is_within_deadband(const RoiConfig& prev, const RoiConfig& next) const {
+    if (prev.explicit_clear != next.explicit_clear) return false;
+    if (prev.explicit_clear && next.explicit_clear) return true;
+    if (prev.regions.size() != next.regions.size()) return false;
+
+    for (size_t i = 0; i < prev.regions.size(); ++i) {
+        const auto& a = prev.regions[i];
+        const auto& b = next.regions[i];
+        if (a.qp_offset != b.qp_offset) return false;
+
+        float iou = compute_iou(static_cast<float>(a.x), static_cast<float>(a.y),
+                                static_cast<float>(a.w), static_cast<float>(a.h),
+                                static_cast<float>(b.x), static_cast<float>(b.y),
+                                static_cast<float>(b.w), static_cast<float>(b.h));
+        if (iou < deadband_iou_) return false;
+
+        int dx1 = std::abs(a.x - b.x);
+        int dy1 = std::abs(a.y - b.y);
+        int dx2 = std::abs((a.x + a.w) - (b.x + b.w));
+        int dy2 = std::abs((a.y + a.h) - (b.y + b.h));
+        int max_shift = std::max({dx1, dy1, dx2, dy2});
+        if (max_shift > deadband_shift_px_) return false;
+    }
+    return true;
+}
+
+bool RoiController::evaluate_and_apply(const std::vector<TrackedObject>& tracks,
+                                       int src_width, int src_height,
+                                       uint64_t now_mono_ns,
+                                       uint64_t last_det_mono_ns,
+                                       const ApplyFn& apply_fn) {
+    stats_.tracker_active_tracks = static_cast<uint32_t>(tracks.size());
+
+    const bool is_stale = (last_det_mono_ns > 0 &&
+                           now_mono_ns > last_det_mono_ns &&
+                           (now_mono_ns - last_det_mono_ns) >= stale_timeout_ns_);
+
+    RoiConfig candidate;
+    candidate.alignment = RoiManager::alignment_for_codec(codec_);
+
+    if (!enable_roi_ || is_stale || tracks.empty()) {
+        candidate.explicit_clear = true;
+    } else if (src_width > 0 && src_height > 0 &&
+               (src_width != frame_w_ || src_height != frame_h_)) {
+        const float sx = static_cast<float>(frame_w_) / static_cast<float>(src_width);
+        const float sy = static_cast<float>(frame_h_) / static_cast<float>(src_height);
+        std::vector<TrackedObject> mapped;
+        mapped.reserve(tracks.size());
+        for (const auto& t : tracks) {
+            TrackedObject mt = t;
+            mt.x *= sx;
+            mt.y *= sy;
+            mt.w *= sx;
+            mt.h *= sy;
+            mt.vx *= sx;
+            mt.vy *= sy;
+            mapped.push_back(mt);
+        }
+        candidate = roi_mgr_.build_roi_config(mapped);
+    } else {
+        candidate = roi_mgr_.build_roi_config(tracks);
+    }
+
+    // Safe fallback clear path: skip duplicate clears, but never delay an active->clear transition.
+    if (candidate.explicit_clear) {
+        if (has_applied_ && last_applied_roi_.explicit_clear) {
+            ++stats_.roi_throttled_total;
+            return false;
+        }
+    } else if (has_applied_ && !last_applied_roi_.explicit_clear) {
+        // Throttle active->active updates by minimum interval and IoU/shift deadband.
+        if (min_update_interval_ns_ > 0 &&
+            now_mono_ns >= last_apply_mono_ns_ &&
+            (now_mono_ns - last_apply_mono_ns_) < min_update_interval_ns_) {
+            ++stats_.roi_throttled_total;
+            return false;
+        }
+        if (is_within_deadband(last_applied_roi_, candidate)) {
+            ++stats_.roi_throttled_total;
+            return false;
+        }
+    }
+
+    const bool ok = apply_fn ? apply_fn(candidate) : true;
+    if (ok) {
+        ++stats_.roi_updates_total;
+        last_applied_roi_ = std::move(candidate);
+        last_apply_mono_ns_ = now_mono_ns;
+        has_applied_ = true;
+        stats_.active_roi_count = static_cast<uint32_t>(last_applied_roi_.regions.size());
+        return true;
+    }
+
+    ++stats_.roi_apply_err_cnt;
+    return false;
 }
 
 EventBitrateFsm::EventBitrateFsm(const EdgeVisionConfig& cfg)

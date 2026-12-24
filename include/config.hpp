@@ -48,11 +48,19 @@ struct EdgeVisionConfig {
     float rknn_conf_thresh = 0.25f;
     float rknn_nms_thresh = 0.45f;
 
-    // Dynamic ROI settings
+    // Dynamic ROI & ByteTrack settings (Step 2.2)
     int roi_max_count = 8;
     float roi_iou_merge_thresh = 0.35f;
     int roi_qp_offset = -6;
     int roi_predict_frames = 2;
+    int roi_min_update_interval_ms = 100;
+    float roi_deadband_iou = 0.85f;
+    int roi_deadband_shift_px = 16;
+    int roi_stale_timeout_ms = 500;
+    int tracker_track_buffer = 30;
+    float tracker_track_thresh = 0.40f;
+    float tracker_high_thresh = 0.50f;
+    float tracker_match_thresh = 0.80f;
 
     // Event-driven FSM settings
     int fsm_confirm_frames = 3;

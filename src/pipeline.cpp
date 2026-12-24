@@ -31,7 +31,14 @@ EdgeVisionPipeline::EdgeVisionPipeline(const EdgeVisionConfig& cfg)
           cfg.rknn_conf_thresh,
           cfg.rknn_nms_thresh
       }),
-      roi_mgr_(cfg),
+      byte_tracker_(ByteTrackConfig{
+          cfg.active_fps,
+          cfg.tracker_track_buffer,
+          cfg.tracker_track_thresh,
+          cfg.tracker_high_thresh,
+          cfg.tracker_match_thresh
+      }),
+      roi_ctrl_(std::make_unique<RoiController>(cfg)),
       fsm_(cfg),
       recorder_(cfg, nullptr), // In-process async disk pre-record (no SHM prerecord_ring)
       audio_(cfg, nullptr, [this](const AudioFrame& af) {
@@ -117,10 +124,12 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     if (use_v4l2_) {
         cfg_.width = v4l2_capture_.actual_width();
         cfg_.height = v4l2_capture_.actual_height();
+        roi_ctrl_ = std::make_unique<RoiController>(cfg_);
         ipc_.append_log(IPC_LOG_INFO, "V4L2 MPLANE DMA-BUF active: " + v4l2_capture_.device_path() +
                         " " + std::to_string(cfg_.width) + "x" + std::to_string(cfg_.height) +
                         " bufs=" + std::to_string(v4l2_capture_.buffer_count()));
     } else {
+        roi_ctrl_ = std::make_unique<RoiController>(cfg_);
         ipc_.append_log(IPC_LOG_INFO, "capture source: mock DmaBufPool");
     }
 
@@ -234,6 +243,10 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     uint32_t last_mpp_rc_bitrate = cfg_.enable_event_bitrate ? cfg_.idle_bitrate_kbps : cfg_.active_bitrate_kbps;
     uint64_t idr_count = 0;
     uint64_t alarm_event_id = 0;
+    bool alarm_active_state = false;
+    uint64_t last_det_recv_ns = 0;
+    int last_det_src_w = cfg_.width;
+    int last_det_src_h = cfg_.height;
     uint64_t last_cap_pts_ns = 0;
     uint64_t pts_regressions = 0;
     uint64_t max_pts_gap_ms = 0;
@@ -321,7 +334,20 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                 }
             }
         }
-        auto tracks = cfg_.enable_npu ? npu_worker_.latest_tracks() : std::vector<TrackedObject>{};
+        // Consume NPU latest_detection() monotonically by frame_seq via ByteTrack (lock-free).
+        std::vector<TrackedObject> tracks;
+        if (cfg_.enable_npu) {
+            DetectionResult det = npu_worker_.latest_detection();
+            bool consumed_new = false;
+            tracks = byte_tracker_.update(det.frame_seq, det.pts_mono_ns, det.boxes, &consumed_new);
+            if (consumed_new) {
+                last_det_recv_ns = mono_ns();
+                if (det.src_width > 0 && det.src_height > 0) {
+                    last_det_src_w = det.src_width;
+                    last_det_src_h = det.src_height;
+                }
+            }
+        }
         OverlayMetadata overlay;
         overlay.frame_seq = frame->seq();
         overlay.pts_mono_ns = frame->pts_mono_ns();
@@ -337,9 +363,19 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
             npu_worker_.try_push(frame);
         }
 
-        // 4. Dynamic ROI + Event-driven bitrate FSM (no RTCP ABR)
-        RoiConfig roi = roi_mgr_.build_roi_config(tracks);
+        // 4. Event-driven bitrate FSM (no RTCP ABR) & lightweight alarm state hook
         EncoderDirective enc_dir = fsm_.step(!tracks.empty(), t_pre1);
+        if (alarm_active_state && enc_dir.state == IPC_FSM_IDLE) {
+            alarm_active_state = false;
+            if (alarm_event_cb_) {
+                AlarmTriggerEvent clear_ev{};
+                clear_ev.event_id = alarm_event_id;
+                clear_ev.trigger_mono_ns = t_pre1;
+                clear_ev.frame_seq = frame->seq();
+                clear_ev.active = false;
+                alarm_event_cb_(clear_ev);
+            }
+        }
         const uint32_t final_bitrate = enc_dir.target_bitrate_kbps;
 
         // Dynamic MPP RC fps/bitrate update WITHOUT restarting V4L2/ISP sensor
@@ -377,8 +413,18 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         pkt.pts_mono_ns = frame->pts_mono_ns() > 0 ? frame->pts_mono_ns() : t_enc0;
         pkt.is_audio = false;
 
+        // Dynamic ROI evaluation (mapping, clipping, deadband/interval throttling, stale/empty clear)
+        auto apply_roi_fn = [&](const RoiConfig& r) -> bool {
+            if (use_mpp_) {
+                return mpp_encoder_.update_roi(r);
+            }
+            return true; // Host mock/stub encoder path
+        };
+        roi_ctrl_->evaluate_and_apply(
+            tracks, last_det_src_w, last_det_src_h, t_enc0, last_det_recv_ns, apply_roi_fn);
+        const RoiControllerStats rst = roi_ctrl_->stats();
+
         if (use_mpp_) {
-            mpp_encoder_.update_roi(roi);
             MppEncodedOutput mpp_out;
             std::string enc_err;
             if (mpp_encoder_.encode_dmabuf(*frame, force_idr, &mpp_out, &enc_err)) {
@@ -395,6 +441,7 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         if (is_idr) {
             ++idr_count;
             if (enc_dir.alarm_triggered) {
+                alarm_active_state = true;
                 ipc_.append_log(IPC_LOG_INFO, "FSM IDLE->ACTIVE alarm triggered (min_qp=" +
                                 std::to_string(enc_dir.idr_min_qp) + ")");
                 recorder_.trigger_alarm_flush();
@@ -404,6 +451,11 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                 ev.trigger_mono_ns = t_enc0;
                 ev.event_type = IPC_ALARM_ROI_INTRUSION;
                 ev.record_state = cfg_.enable_prerecord ? IPC_ALARM_REC_WRITING : IPC_ALARM_REC_DROPPED;
+                AlarmTriggerEvent hook_ev{};
+                hook_ev.event_id = ev.event_id;
+                hook_ev.trigger_mono_ns = t_enc0;
+                hook_ev.frame_seq = frame->seq();
+                hook_ev.active = true;
                 if (!tracks.empty()) {
                     const auto& primary = tracks.front();
                     ev.track_id = static_cast<uint32_t>(primary.track_id);
@@ -413,6 +465,16 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                     ev.roi_box[1] = static_cast<int32_t>(primary.y);
                     ev.roi_box[2] = static_cast<int32_t>(primary.w);
                     ev.roi_box[3] = static_cast<int32_t>(primary.h);
+                    hook_ev.track_id = primary.track_id;
+                    hook_ev.class_id = primary.class_id;
+                    hook_ev.score = primary.score;
+                    hook_ev.bbox[0] = static_cast<int>(primary.x);
+                    hook_ev.bbox[1] = static_cast<int>(primary.y);
+                    hook_ev.bbox[2] = static_cast<int>(primary.w);
+                    hook_ev.bbox[3] = static_cast<int>(primary.h);
+                }
+                if (alarm_event_cb_) {
+                    alarm_event_cb_(hook_ev);
                 }
                 const char* ext = (cfg_.record_format == RecordFormat::MPEG_TS) ? "ts" : "mp4";
                 std::snprintf(ev.prerecord_file, sizeof(ev.prerecord_file),
@@ -488,9 +550,9 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         tel.npu_dropped_frames = npu_worker_.dropped_frames();
         tel.npu_infer_ok_count = npu_worker_.infer_ok_count();
         tel.npu_infer_err_count = npu_worker_.infer_err_count();
-        tel.roi_count = static_cast<uint32_t>(roi.regions.size());
+        tel.roi_count = rst.active_roi_count;
         tel.fsm_state = static_cast<uint32_t>(enc_dir.state);
-        tel.track_count = static_cast<uint32_t>(tracks.size());
+        tel.track_count = rst.tracker_active_tracks;
         tel.codec_type = static_cast<uint32_t>(cfg_.codec);
 
         tel.rec_queue_depth = recorder_.queue_depth();
@@ -512,7 +574,10 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
 
         if (frame_seq % 25 == 0) {
             ipc_.append_log(IPC_LOG_INFO, "hb seq=" + std::to_string(frame_seq) +
+                            " tracks=" + std::to_string(rst.tracker_active_tracks) +
                             " roi=" + std::to_string(tel.roi_count) +
+                            " roi_upd=" + std::to_string(rst.roi_updates_total) +
+                            " roi_thr=" + std::to_string(rst.roi_throttled_total) +
                             " br=" + std::to_string(tel.bitrate_kbps) + "kbps");
         }
 
@@ -546,10 +611,11 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     MppEncoderStats mst = mpp_encoder_.stats();
     mpp_encoder_.close();
     rga_.release_dmabuf_dst();
+    const RoiControllerStats final_rst = roi_ctrl_ ? roi_ctrl_->stats() : RoiControllerStats{};
     if (use_v4l2_) {
         V4L2CaptureStats vst = v4l2_capture_.stats();
         v4l2_capture_.stop();
-        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (bp_drop=%lu sw_drop=%lu pts_reg=%lu max_pts_gap_ms=%lu mpp_rc_upd=%lu v4l2_bufs=%u dqbuf=%lu qbuf=%lu qerr=%lu inflight=%u mpp=%s mpp_ok=%lu mpp_idr=%lu mpp_kb=%lu mpp_err=%lu rga_ok=%lu rga_err=%lu rga_zc=%d zlm_port=%u zlm_frm=%lu zlm_nalu=%lu rknn_hw=%d rknn_cores=%u rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu rknn_err=%lu rknn_c0=%lu rknn_c1=%lu)\n",
+        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (bp_drop=%lu sw_drop=%lu pts_reg=%lu max_pts_gap_ms=%lu mpp_rc_upd=%lu v4l2_bufs=%u dqbuf=%lu qbuf=%lu qerr=%lu inflight=%u mpp=%s mpp_ok=%lu mpp_idr=%lu mpp_kb=%lu mpp_err=%lu rga_ok=%lu rga_err=%lu rga_zc=%d zlm_port=%u zlm_frm=%lu zlm_nalu=%lu rknn_hw=%d rknn_cores=%u rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu rknn_err=%lu rknn_c0=%lu rknn_c1=%lu tracker_active_tracks=%u roi_updates_total=%lu roi_throttled_total=%lu roi_apply_err_cnt=%lu)\n",
                     static_cast<unsigned long>(cap_mb.cap_seq.load(std::memory_order_relaxed)),
                     static_cast<unsigned long>(encoded_seq),
                     static_cast<unsigned long>(cap_mb.bp_drops.load(std::memory_order_relaxed)),
@@ -581,9 +647,13 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                     static_cast<unsigned long>(nst.infer_ok_count),
                     static_cast<unsigned long>(nst.infer_err_count),
                     static_cast<unsigned long>(nst.core_infer_counts[0]),
-                    static_cast<unsigned long>(nst.core_infer_counts[1]));
+                    static_cast<unsigned long>(nst.core_infer_counts[1]),
+                    final_rst.tracker_active_tracks,
+                    static_cast<unsigned long>(final_rst.roi_updates_total),
+                    static_cast<unsigned long>(final_rst.roi_throttled_total),
+                    static_cast<unsigned long>(final_rst.roi_apply_err_cnt));
     } else {
-        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu pool=%zu acq=%lu rec=%lu rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu)\n",
+        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu pool=%zu acq=%lu rec=%lu rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu tracker_active_tracks=%u roi_updates_total=%lu roi_throttled_total=%lu roi_apply_err_cnt=%lu)\n",
                     static_cast<unsigned long>(frame_seq),
                     static_cast<unsigned long>(encoded_seq),
                     static_cast<unsigned long>(sw_dropped_pre_enc),
@@ -594,7 +664,11 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                     nst.rknn_in_fps,
                     static_cast<unsigned long>(nst.rknn_drop_cnt),
                     nst.rknn_p99_ms,
-                    static_cast<unsigned long>(nst.infer_ok_count));
+                    static_cast<unsigned long>(nst.infer_ok_count),
+                    final_rst.tracker_active_tracks,
+                    static_cast<unsigned long>(final_rst.roi_updates_total),
+                    static_cast<unsigned long>(final_rst.roi_throttled_total),
+                    static_cast<unsigned long>(final_rst.roi_apply_err_cnt));
     }
     return 0;
 }

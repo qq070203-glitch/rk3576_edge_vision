@@ -104,11 +104,8 @@ public:
     bool try_push(DmaBufRef frame);
     void submit_frame_nonblocking(DmaBufRef frame);
 
-    // Standardized latest detection result (reserved for Step 2.2 ByteTrack).
+    // Standardized latest detection result consumed by Step 2.2 ByteTrackAdapter.
     DetectionResult latest_detection() const;
-
-    // Snapshot of latest tracked objects for ROI / FSM / OverlayMetadata.
-    std::vector<TrackedObject> latest_tracks() const;
 
     // Observable statistics & latency snapshot.
     NpuStats stats() const;
@@ -132,17 +129,15 @@ private:
     NpuPoolConfig cfg_;
     InferFn infer_fn_;
     LatestFrameMailbox mailbox_;
-    SimpleTracker tracker_;
 
     std::atomic<bool> stop_flag_{false};
     std::vector<std::thread> threads_;
     std::vector<std::unique_ptr<CoreContext>> cores_;
     std::atomic<bool> rknn_hw_active_{false};
 
-    // Leaf lock 1: protects latest_detection_, latest_tracks_, tracker_
+    // Leaf lock 1: protects latest_detection_
     mutable std::mutex result_mutex_;
     DetectionResult latest_detection_;
-    std::vector<TrackedObject> latest_tracks_;
 
     // Leaf lock 2: protects infer_latency_ and sliding FPS window
     mutable std::mutex stats_mutex_;

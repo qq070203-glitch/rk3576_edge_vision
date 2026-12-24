@@ -248,11 +248,17 @@ bool MppEncoder::update_roi(const RoiConfig& roi) {
     if (!roi.explicit_clear && !roi.regions.empty()) {
         roi_storage_.reserve(roi.regions.size());
         for (const auto& r : roi.regions) {
+            int cx = std::clamp(r.x, 0, std::max(0, width_ - 1));
+            int cy = std::clamp(r.y, 0, std::max(0, height_ - 1));
+            int cw = std::clamp(r.w, 0, std::max(0, width_ - cx));
+            int ch = std::clamp(r.h, 0, std::max(0, height_ - cy));
+            if (cw <= 0 || ch <= 0) continue;
+
             MppEncROIRegion mr{};
-            mr.x = static_cast<RK_U16>(std::max(0, r.x));
-            mr.y = static_cast<RK_U16>(std::max(0, r.y));
-            mr.w = static_cast<RK_U16>(std::max(0, r.w));
-            mr.h = static_cast<RK_U16>(std::max(0, r.h));
+            mr.x = static_cast<RK_U16>(cx);
+            mr.y = static_cast<RK_U16>(cy);
+            mr.w = static_cast<RK_U16>(cw);
+            mr.h = static_cast<RK_U16>(ch);
             mr.intra = 0;
             mr.quality = static_cast<RK_S16>(r.qp_offset);
             mr.qp_area_idx = 0;
@@ -260,8 +266,13 @@ bool MppEncoder::update_roi(const RoiConfig& roi) {
             mr.abs_qp_en = 0; // Relative QP offset
             roi_storage_.push_back(mr);
         }
-        roi_cfg_.number = static_cast<RK_U32>(roi_storage_.size());
-        roi_cfg_.regions = roi_storage_.data();
+        if (!roi_storage_.empty()) {
+            roi_cfg_.number = static_cast<RK_U32>(roi_storage_.size());
+            roi_cfg_.regions = roi_storage_.data();
+        } else {
+            roi_cfg_.number = 0;
+            roi_cfg_.regions = nullptr;
+        }
     } else {
         roi_cfg_.number = 0;
         roi_cfg_.regions = nullptr;
@@ -328,6 +339,10 @@ bool MppEncoder::encode_dmabuf(const DmaBufFrame& frame, bool force_idr,
         MppMeta meta = mpp_frame_get_meta(mpp_frame);
         if (meta) {
             mpp_meta_set_ptr(meta, KEY_ROI_DATA, &roi_cfg_);
+        }
+        if (roi_cfg_.number == 0) {
+            // Explicit clear pushed once to VEPU510; stop attaching empty ROI on subsequent idle frames.
+            has_roi_update_ = false;
         }
     }
 

@@ -6,6 +6,7 @@
 #include "tracker.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace edge_vision {
@@ -47,6 +48,69 @@ private:
     float iou_merge_thresh_;
     int qp_offset_;
     int predict_frames_;
+};
+
+// Observable tracker + dynamic ROI metrics (Step 2.2).
+struct RoiControllerStats {
+    uint32_t tracker_active_tracks = 0;
+    uint64_t roi_updates_total = 0;
+    uint64_t roi_throttled_total = 0;
+    uint64_t roi_apply_err_cnt = 0;
+    uint32_t active_roi_count = 0;
+};
+
+// Lightweight pre-record alarm trigger hook reserved for Step 2.3 (no libavformat dependency).
+struct AlarmTriggerEvent {
+    uint64_t event_id = 0;
+    uint64_t trigger_mono_ns = 0;
+    uint64_t frame_seq = 0;
+    int track_id = -1;
+    int class_id = 0;
+    int bbox[4] = {0, 0, 0, 0}; // [x, y, w, h] in encoder coordinates
+    float score = 0.0f;
+    bool active = false;        // true = alarm triggered, false = alarm cleared
+};
+
+using AlarmEventCallback = std::function<void(const AlarmTriggerEvent&)>;
+
+// Dynamic ROI controller with coordinate mapping, clipping, IoU/shift deadband,
+// minimum update interval throttling, and stale/empty fallback clearing.
+class RoiController {
+public:
+    using ApplyFn = std::function<bool(const RoiConfig&)>;
+
+    explicit RoiController(const EdgeVisionConfig& cfg);
+
+    // Evaluates tracked objects and invokes apply_fn only when ROI meaningfully changes
+    // or needs an explicit clear fallback. Returns true if apply_fn was called and succeeded.
+    bool evaluate_and_apply(const std::vector<TrackedObject>& tracks,
+                            int src_width, int src_height,
+                            uint64_t now_mono_ns,
+                            uint64_t last_det_mono_ns,
+                            const ApplyFn& apply_fn);
+
+    void reset();
+
+    const RoiConfig& current_roi() const { return last_applied_roi_; }
+    RoiControllerStats stats() const { return stats_; }
+
+private:
+    bool is_within_deadband(const RoiConfig& prev, const RoiConfig& next) const;
+
+    RoiManager roi_mgr_;
+    bool enable_roi_;
+    VideoCodec codec_;
+    int frame_w_;
+    int frame_h_;
+    uint64_t min_update_interval_ns_;
+    float deadband_iou_;
+    int deadband_shift_px_;
+    uint64_t stale_timeout_ns_;
+
+    bool has_applied_ = false;
+    uint64_t last_apply_mono_ns_ = 0;
+    RoiConfig last_applied_roi_;
+    RoiControllerStats stats_{};
 };
 
 struct EncoderDirective {

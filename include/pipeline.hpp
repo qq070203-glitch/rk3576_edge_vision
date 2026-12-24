@@ -15,6 +15,7 @@
 #include "zlm_streamer.hpp"
 
 #include <atomic>
+#include <memory>
 #include <string>
 
 namespace edge_vision {
@@ -27,6 +28,12 @@ public:
     // Runs pipeline for duration_sec (0 = until stop requested / SIGTERM).
     int run(int duration_sec = 0, bool force_self_test = false);
     void request_stop() { stop_flag_.store(true, std::memory_order_release); }
+
+    // Lightweight alarm pre-record trigger hook reserved for Step 2.3 (no libavformat).
+    void set_alarm_event_callback(AlarmEventCallback cb) { alarm_event_cb_ = std::move(cb); }
+    RoiControllerStats roi_stats() const {
+        return roi_ctrl_ ? roi_ctrl_->stats() : RoiControllerStats{};
+    }
 
 private:
     void read_proc_stats(uint32_t* rss_kb, uint32_t* open_fds, float* temp_c) const;
@@ -43,8 +50,10 @@ private:
     bool use_zlm_ = false;
     IpcClient ipc_;
     NpuWorker npu_worker_;
-    RoiManager roi_mgr_;
+    ByteTrackAdapter byte_tracker_;
+    std::unique_ptr<RoiController> roi_ctrl_;
     EventBitrateFsm fsm_;
+    AlarmEventCallback alarm_event_cb_;
     AsyncRecorder recorder_;
     AudioCapture audio_;
     FiveNodeLatencyTracker latency_;

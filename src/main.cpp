@@ -23,6 +23,7 @@ int main(int argc, char** argv) {
     std::string dump_stream_path;
     std::string rknn_model_override;
     int npu_enable_override = -1;
+    int roi_enable_override = -1;
     int rtsp_port_override = -1;
     int duration_sec = 0;
     bool self_test = false;
@@ -45,6 +46,10 @@ int main(int argc, char** argv) {
             npu_enable_override = 1;
         } else if (arg == "--disable-npu") {
             npu_enable_override = 0;
+        } else if (arg == "--enable-roi") {
+            roi_enable_override = 1;
+        } else if (arg == "--disable-roi") {
+            roi_enable_override = 0;
         } else if (arg == "--rtsp-port" && i + 1 < argc) {
             rtsp_port_override = std::atoi(argv[++i]);
         } else if (arg == "--duration" && i + 1 < argc) {
@@ -52,7 +57,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--self-test") {
             self_test = true;
         } else if (arg == "--help" || arg == "-h") {
-            std::printf("Usage: %s [--config path] [--shm name] [--video-dev path|auto|mock] [--codec h264|h265] [--dump-stream path] [--rknn-model path] [--enable-npu|--disable-npu] [--rtsp-port port] [--duration sec] [--self-test]\n", argv[0]);
+            std::printf("Usage: %s [--config path] [--shm name] [--video-dev path|auto|mock] [--codec h264|h265] [--dump-stream path] [--rknn-model path] [--enable-npu|--disable-npu] [--enable-roi|--disable-roi] [--rtsp-port port] [--duration sec] [--self-test]\n", argv[0]);
             return 0;
         }
     }
@@ -84,6 +89,11 @@ int main(int argc, char** argv) {
         cfg.enable_npu = true;
     } else if (npu_enable_override == 0) {
         cfg.enable_npu = false;
+    }
+    if (roi_enable_override == 1) {
+        cfg.enable_roi = true;
+    } else if (roi_enable_override == 0) {
+        cfg.enable_roi = false;
     }
     if (rtsp_port_override == 0) {
         cfg.enable_rtsp = false;
