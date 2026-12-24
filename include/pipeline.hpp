@@ -9,6 +9,7 @@
 #include "latency_tracker.hpp"
 #include "npu_worker.hpp"
 #include "roi_fsm.hpp"
+#include "v4l2_capture.hpp"
 
 #include <atomic>
 #include <string>
@@ -29,6 +30,8 @@ private:
 
     EdgeVisionConfig cfg_;
     DmaBufPool dmabuf_pool_;
+    V4L2Capture v4l2_capture_;
+    bool use_v4l2_ = false;
     IpcClient ipc_;
     NpuWorker npu_worker_;
     RoiManager roi_mgr_;

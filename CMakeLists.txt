@@ -13,6 +13,7 @@ option(ENABLE_ALSA   "Enable ALSA USB audio capture" ON)
 add_library(edge_vision_core STATIC
     src/config.cpp
     src/dmabuf_frame.cpp
+    src/v4l2_capture.cpp
     src/tracker.cpp
     src/npu_worker.cpp
     src/roi_fsm.cpp

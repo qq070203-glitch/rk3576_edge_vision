@@ -25,6 +25,7 @@ struct EdgeVisionConfig {
     bool enable_audio = true;
 
     // Video / encoder settings
+    std::string video_device = "auto"; // "auto" (/dev/video-camera0 -> mock), "mock", or explicit /dev/video*
     VideoCodec codec = VideoCodec::H264;
     int width = 1920;
     int height = 1080;

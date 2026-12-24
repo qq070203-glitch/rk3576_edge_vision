@@ -462,9 +462,38 @@ void test_ipc_multithread_log_and_spmc_stress() {
                 static_cast<unsigned long>(reader_ok.load()));
 }
 
+void test_dmabuf_custom_reclaimer_and_stride() {
+    int reclaimed_count = 0;
+    uint32_t reclaimed_slot = 999;
+    DmaBufFrame frame(3, 42, 1920, 1080, 0x3231564E, 1920 * 1080 * 3 / 2,
+                      [&](DmaBufFrame* f) {
+                          ++reclaimed_count;
+                          reclaimed_slot = f->slot_id();
+                      },
+                      1920, 1080);
+    assert(frame.dma_fd() == 42);
+    assert(frame.hor_stride() == 1920 && frame.ver_stride() == 1080);
+    assert(!frame.is_cpu_pixel_write_allowed());
+
+    {
+        DmaBufRef r1(&frame);
+        assert(frame.ref_count() == 1);
+        {
+            DmaBufRef r2 = r1;
+            assert(frame.ref_count() == 2);
+        }
+        assert(frame.ref_count() == 1);
+        assert(reclaimed_count == 0);
+    }
+    assert(frame.ref_count() == 0);
+    assert(reclaimed_count == 1 && reclaimed_slot == 3);
+    std::printf("[PASS] DmaBufFrame custom V4L2 reclaimer & stride metadata\n");
+}
+
 int main() {
     test_config_switches();
     test_dmabuf_refcount_and_no_cpu_write();
+    test_dmabuf_custom_reclaimer_and_stride();
     test_npu_mailbox_drop_old_keep_new();
     test_roi_merge_cap_align_and_clear();
     test_fsm_event_bitrate_and_decimator();

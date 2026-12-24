@@ -100,6 +100,7 @@ EdgeVisionConfig EdgeVisionConfig::load_from_file(const std::string& path, bool*
         else if (k == "enable_event_bitrate") cfg.enable_event_bitrate = parse_bool(v, cfg.enable_event_bitrate);
         else if (k == "enable_prerecord") cfg.enable_prerecord = parse_bool(v, cfg.enable_prerecord);
         else if (k == "enable_audio") cfg.enable_audio = parse_bool(v, cfg.enable_audio);
+        else if (k == "video_device") cfg.video_device = v;
         else if (k == "codec") cfg.codec = (lower(v) == "h265" || lower(v) == "hevc") ? VideoCodec::H265 : VideoCodec::H264;
         else if (k == "width") cfg.width = std::stoi(v);
         else if (k == "height") cfg.height = std::stoi(v);

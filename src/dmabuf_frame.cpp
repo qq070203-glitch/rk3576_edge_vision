@@ -5,14 +5,31 @@
 namespace edge_vision {
 
 DmaBufFrame::DmaBufFrame(uint32_t slot_id, int dma_fd, int width, int height,
-                         uint32_t fourcc, size_t byte_size, DmaBufPool* owner)
+                         uint32_t fourcc, size_t byte_size, DmaBufPool* owner,
+                         uint32_t hor_stride, uint32_t ver_stride)
     : slot_id_(slot_id),
       dma_fd_(dma_fd),
       width_(width),
       height_(height),
+      hor_stride_(hor_stride > 0 ? hor_stride : static_cast<uint32_t>(width)),
+      ver_stride_(ver_stride > 0 ? ver_stride : static_cast<uint32_t>(height)),
       fourcc_(fourcc),
       byte_size_(byte_size),
       owner_(owner) {}
+
+DmaBufFrame::DmaBufFrame(uint32_t slot_id, int dma_fd, int width, int height,
+                         uint32_t fourcc, size_t byte_size, ReclaimFn reclaimer,
+                         uint32_t hor_stride, uint32_t ver_stride)
+    : slot_id_(slot_id),
+      dma_fd_(dma_fd),
+      width_(width),
+      height_(height),
+      hor_stride_(hor_stride > 0 ? hor_stride : static_cast<uint32_t>(width)),
+      ver_stride_(ver_stride > 0 ? ver_stride : static_cast<uint32_t>(height)),
+      fourcc_(fourcc),
+      byte_size_(byte_size),
+      owner_(nullptr),
+      reclaimer_(std::move(reclaimer)) {}
 
 void DmaBufFrame::reset_for_acquire(uint64_t seq, uint64_t pts_mono_ns) {
     seq_ = seq;
@@ -27,8 +44,12 @@ void DmaBufFrame::retain() {
 void DmaBufFrame::release() {
     int prev = ref_count_.fetch_sub(1, std::memory_order_acq_rel);
     assert(prev >= 1 && "DmaBufFrame double release detected");
-    if (prev == 1 && owner_) {
-        owner_->recycle(this);
+    if (prev == 1) {
+        if (reclaimer_) {
+            reclaimer_(this);
+        } else if (owner_) {
+            owner_->recycle(this);
+        }
     }
 }
 

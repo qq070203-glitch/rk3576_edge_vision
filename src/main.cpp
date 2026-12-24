@@ -18,6 +18,7 @@ void handle_signal(int) {
 int main(int argc, char** argv) {
     std::string config_path = "config/edge_vision.conf";
     std::string shm_override;
+    std::string video_dev_override;
     int duration_sec = 0;
     bool self_test = false;
 
@@ -27,12 +28,14 @@ int main(int argc, char** argv) {
             config_path = argv[++i];
         } else if (arg == "--shm" && i + 1 < argc) {
             shm_override = argv[++i];
+        } else if (arg == "--video-dev" && i + 1 < argc) {
+            video_dev_override = argv[++i];
         } else if (arg == "--duration" && i + 1 < argc) {
             duration_sec = std::atoi(argv[++i]);
         } else if (arg == "--self-test") {
             self_test = true;
         } else if (arg == "--help" || arg == "-h") {
-            std::printf("Usage: %s [--config path] [--shm name] [--duration sec] [--self-test]\n", argv[0]);
+            std::printf("Usage: %s [--config path] [--shm name] [--video-dev path|auto|mock] [--duration sec] [--self-test]\n", argv[0]);
             return 0;
         }
     }
@@ -45,6 +48,9 @@ int main(int argc, char** argv) {
     }
     if (!shm_override.empty()) {
         cfg.shm_name = shm_override;
+    }
+    if (!video_dev_override.empty()) {
+        cfg.video_device = video_dev_override;
     }
 
     edge_vision::EdgeVisionPipeline pipeline(cfg);

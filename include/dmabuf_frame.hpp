@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -12,6 +13,7 @@
 namespace edge_vision {
 
 class DmaBufPool;
+class V4L2Capture;
 
 // Sidecar overlay metadata passed to RTSP/player or hardware OSD instead of
 // mutating DMA-BUF pixels on the CPU.
@@ -36,10 +38,17 @@ struct OverlayMetadata {
 // OSD writes directly into DMA-BUF memory.
 class DmaBufFrame {
 public:
-    DmaBufFrame(uint32_t slot_id, int dma_fd, int width, int height,
-                uint32_t fourcc, size_t byte_size, DmaBufPool* owner);
+    using ReclaimFn = std::function<void(DmaBufFrame*)>;
 
-    // Non-copyable / non-movable (managed by DmaBufPool + DmaBufRef)
+    DmaBufFrame(uint32_t slot_id, int dma_fd, int width, int height,
+                uint32_t fourcc, size_t byte_size, DmaBufPool* owner,
+                uint32_t hor_stride = 0, uint32_t ver_stride = 0);
+
+    DmaBufFrame(uint32_t slot_id, int dma_fd, int width, int height,
+                uint32_t fourcc, size_t byte_size, ReclaimFn reclaimer,
+                uint32_t hor_stride = 0, uint32_t ver_stride = 0);
+
+    // Non-copyable / non-movable (managed by DmaBufPool / V4L2Capture + DmaBufRef)
     DmaBufFrame(const DmaBufFrame&) = delete;
     DmaBufFrame& operator=(const DmaBufFrame&) = delete;
 
@@ -48,6 +57,8 @@ public:
     int dma_fd() const { return dma_fd_; }
     int width() const { return width_; }
     int height() const { return height_; }
+    uint32_t hor_stride() const { return hor_stride_; }
+    uint32_t ver_stride() const { return ver_stride_; }
     uint32_t fourcc() const { return fourcc_; }
     size_t byte_size() const { return byte_size_; }
 
@@ -67,17 +78,21 @@ public:
 
 private:
     friend class DmaBufPool;
+    friend class V4L2Capture;
     void reset_for_acquire(uint64_t seq, uint64_t pts_mono_ns);
 
     uint32_t slot_id_;
     int dma_fd_;
     int width_;
     int height_;
+    uint32_t hor_stride_;
+    uint32_t ver_stride_;
     uint32_t fourcc_;
     size_t byte_size_;
     uint64_t seq_ = 0;
     uint64_t pts_mono_ns_ = 0;
-    DmaBufPool* owner_;
+    DmaBufPool* owner_ = nullptr;
+    ReclaimFn reclaimer_;
     std::atomic<int> ref_count_{0};
 };
 

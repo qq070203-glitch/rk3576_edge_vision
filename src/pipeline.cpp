@@ -36,6 +36,7 @@ EdgeVisionPipeline::~EdgeVisionPipeline() {
     audio_.stop();
     npu_worker_.stop();
     recorder_.stop();
+    v4l2_capture_.stop();
     ipc_.close();
 }
 
@@ -78,6 +79,41 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     }
 
     ipc_.append_log(IPC_LOG_INFO, "edge_vision started; config loaded");
+
+    use_v4l2_ = false;
+    if (cfg_.video_device != "mock") {
+        std::string dev = (cfg_.video_device == "auto") ? "/dev/video-camera0" : cfg_.video_device;
+        std::string v4l2_err;
+        if (cfg_.video_device == "auto") {
+            if (::access(dev.c_str(), R_OK | W_OK) == 0) {
+                if (v4l2_capture_.start(dev, cfg_.width, cfg_.height, cfg_.v4l2_buffer_count, &v4l2_err)) {
+                    use_v4l2_ = true;
+                } else {
+                    std::fprintf(stderr, "[pipeline] WARN: V4L2 auto-open %s failed (%s); falling back to mock pool\n",
+                                 dev.c_str(), v4l2_err.c_str());
+                }
+            }
+        } else {
+            if (v4l2_capture_.start(dev, cfg_.width, cfg_.height, cfg_.v4l2_buffer_count, &v4l2_err)) {
+                use_v4l2_ = true;
+            } else {
+                std::fprintf(stderr, "[pipeline] FATAL: failed to start V4L2 device %s: %s\n",
+                             dev.c_str(), v4l2_err.c_str());
+                ipc_.append_log(IPC_LOG_ERROR, "V4L2 start failed: " + v4l2_err);
+                return 3;
+            }
+        }
+    }
+    if (use_v4l2_) {
+        cfg_.width = v4l2_capture_.actual_width();
+        cfg_.height = v4l2_capture_.actual_height();
+        ipc_.append_log(IPC_LOG_INFO, "V4L2 MPLANE DMA-BUF active: " + v4l2_capture_.device_path() +
+                        " " + std::to_string(cfg_.width) + "x" + std::to_string(cfg_.height) +
+                        " bufs=" + std::to_string(v4l2_capture_.buffer_count()));
+    } else {
+        ipc_.append_log(IPC_LOG_INFO, "capture source: mock DmaBufPool");
+    }
+
     npu_worker_.start();
     recorder_.start();
     audio_.start();
@@ -121,12 +157,17 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
             }
         }
 
-        // 1. Capture (V4L2 -> DMA-BUF zero-copy hook)
+        // 1. Capture (V4L2 MPLANE -> DMA-BUF zero-copy, or mock pool on host)
         uint64_t t_cap0 = mono_ns();
-        DmaBufRef frame = dmabuf_pool_.acquire(++frame_seq, t_cap0);
+        DmaBufRef frame = use_v4l2_
+            ? v4l2_capture_.capture_frame(++frame_seq, 200)
+            : dmabuf_pool_.acquire(++frame_seq, t_cap0);
         uint64_t t_cap1 = mono_ns();
         if (!frame) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            --frame_seq;
+            if (!use_v4l2_) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
             continue;
         }
         latency_.capture.record(static_cast<uint32_t>((t_cap1 - t_cap0) / 1000));
@@ -172,7 +213,9 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
         if (!decimator.should_encode(cfg_.sensor_fps, enc_dir.target_fps, enc_dir.alarm_triggered)) {
             ++sw_dropped_pre_enc;
             frame.reset(); // Return DMA-BUF immediately to pool/driver
-            std::this_thread::sleep_for(std::chrono::milliseconds(1000 / std::max(1, cfg_.sensor_fps)));
+            if (!use_v4l2_) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1000 / std::max(1, cfg_.sensor_fps)));
+            }
             continue;
         }
 
@@ -298,22 +341,39 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                             " br=" + std::to_string(tel.bitrate_kbps) + "kbps");
         }
 
-        // Always pace capture at constant full sensor_fps (never alter sensor HW FPS)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1000 / std::max(1, cfg_.sensor_fps)));
+        // In mock mode, pace capture at constant full sensor_fps; real V4L2 DQBUF is HW-paced.
+        if (!use_v4l2_) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1000 / std::max(1, cfg_.sensor_fps)));
+        }
     }
 
     ipc_.append_log(IPC_LOG_INFO, "edge_vision clean exit seq=" + std::to_string(frame_seq));
     audio_.stop();
     npu_worker_.stop();
     recorder_.stop();
-    std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu pool=%zu acq=%lu rec=%lu)\n",
-                static_cast<unsigned long>(frame_seq),
-                static_cast<unsigned long>(encoded_seq),
-                static_cast<unsigned long>(sw_dropped_pre_enc),
-                static_cast<unsigned long>(mpp_rc_updates),
-                dmabuf_pool_.capacity(),
-                static_cast<unsigned long>(dmabuf_pool_.total_acquired()),
-                static_cast<unsigned long>(dmabuf_pool_.total_reclaimed()));
+    if (use_v4l2_) {
+        V4L2CaptureStats vst = v4l2_capture_.stats();
+        v4l2_capture_.stop();
+        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu v4l2_bufs=%u dqbuf=%lu qbuf=%lu qerr=%lu inflight=%u)\n",
+                    static_cast<unsigned long>(frame_seq),
+                    static_cast<unsigned long>(encoded_seq),
+                    static_cast<unsigned long>(sw_dropped_pre_enc),
+                    static_cast<unsigned long>(mpp_rc_updates),
+                    vst.buffer_count,
+                    static_cast<unsigned long>(vst.dqbuf_ok),
+                    static_cast<unsigned long>(vst.qbuf_ok),
+                    static_cast<unsigned long>(vst.qbuf_err),
+                    vst.in_flight);
+    } else {
+        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu pool=%zu acq=%lu rec=%lu)\n",
+                    static_cast<unsigned long>(frame_seq),
+                    static_cast<unsigned long>(encoded_seq),
+                    static_cast<unsigned long>(sw_dropped_pre_enc),
+                    static_cast<unsigned long>(mpp_rc_updates),
+                    dmabuf_pool_.capacity(),
+                    static_cast<unsigned long>(dmabuf_pool_.total_acquired()),
+                    static_cast<unsigned long>(dmabuf_pool_.total_reclaimed()));
+    }
     return 0;
 }
 
