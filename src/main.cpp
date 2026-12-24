@@ -22,8 +22,12 @@ int main(int argc, char** argv) {
     std::string codec_override;
     std::string dump_stream_path;
     std::string rknn_model_override;
+    std::string record_dir_override;
+    std::string record_format_override;
     int npu_enable_override = -1;
     int roi_enable_override = -1;
+    int prerecord_enable_override = -1;
+    int trigger_alarm_sec = 0;
     int rtsp_port_override = -1;
     int duration_sec = 0;
     bool self_test = false;
@@ -50,6 +54,16 @@ int main(int argc, char** argv) {
             roi_enable_override = 1;
         } else if (arg == "--disable-roi") {
             roi_enable_override = 0;
+        } else if (arg == "--enable-prerecord") {
+            prerecord_enable_override = 1;
+        } else if (arg == "--disable-prerecord") {
+            prerecord_enable_override = 0;
+        } else if (arg == "--record-dir" && i + 1 < argc) {
+            record_dir_override = argv[++i];
+        } else if (arg == "--record-format" && i + 1 < argc) {
+            record_format_override = argv[++i];
+        } else if (arg == "--trigger-alarm-sec" && i + 1 < argc) {
+            trigger_alarm_sec = std::atoi(argv[++i]);
         } else if (arg == "--rtsp-port" && i + 1 < argc) {
             rtsp_port_override = std::atoi(argv[++i]);
         } else if (arg == "--duration" && i + 1 < argc) {
@@ -57,7 +71,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--self-test") {
             self_test = true;
         } else if (arg == "--help" || arg == "-h") {
-            std::printf("Usage: %s [--config path] [--shm name] [--video-dev path|auto|mock] [--codec h264|h265] [--dump-stream path] [--rknn-model path] [--enable-npu|--disable-npu] [--enable-roi|--disable-roi] [--rtsp-port port] [--duration sec] [--self-test]\n", argv[0]);
+            std::printf("Usage: %s [--config path] [--shm name] [--video-dev path|auto|mock] [--codec h264|h265] [--dump-stream path] [--rknn-model path] [--enable-npu|--disable-npu] [--enable-roi|--disable-roi] [--enable-prerecord|--disable-prerecord] [--record-dir dir] [--record-format fmp4|ts] [--trigger-alarm-sec sec] [--rtsp-port port] [--duration sec] [--self-test]\n", argv[0]);
             return 0;
         }
     }
@@ -94,6 +108,22 @@ int main(int argc, char** argv) {
         cfg.enable_roi = true;
     } else if (roi_enable_override == 0) {
         cfg.enable_roi = false;
+    }
+    if (prerecord_enable_override == 1) {
+        cfg.enable_prerecord = true;
+    } else if (prerecord_enable_override == 0) {
+        cfg.enable_prerecord = false;
+    }
+    if (!record_dir_override.empty()) {
+        cfg.record_dir = record_dir_override;
+    }
+    if (!record_format_override.empty()) {
+        cfg.record_format = (record_format_override == "ts" || record_format_override == "mpegts")
+                                ? edge_vision::RecordFormat::MPEG_TS
+                                : edge_vision::RecordFormat::FMP4;
+    }
+    if (trigger_alarm_sec > 0) {
+        cfg.trigger_alarm_sec = trigger_alarm_sec;
     }
     if (rtsp_port_override == 0) {
         cfg.enable_rtsp = false;

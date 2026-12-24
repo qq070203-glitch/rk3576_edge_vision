@@ -261,74 +261,160 @@ void test_fsm_event_bitrate_and_decimator() {
 }
 
 void test_async_recorder_pool_and_fdatasync() {
+    // 1. IDR-aligned circular pre-record ring slicing
+    {
+        PrerecordRing ring(/*prerecord_seconds=*/5);
+        for (int i = 0; i < 3; ++i) {
+            EncodedPacket p;
+            p.pts_mono_ns = static_cast<uint64_t>(i + 1) * 40000000ULL;
+            p.is_idr = false;
+            p.data = {0x00, 0x00, 0x00, 0x01, 0x41, 0x9A};
+            ring.push(p);
+        }
+        // Without any IDR keyframe, snapshot must stay empty (never emit orphan P-frames)
+        assert(ring.snapshot_idr_aligned().empty());
+
+        EncodedPacket idr;
+        idr.pts_mono_ns = 4 * 40000000ULL;
+        idr.is_idr = true;
+        idr.data = {0x00, 0x00, 0x00, 0x01, 0x65, 0x88};
+        ring.push(idr);
+
+        for (int i = 5; i <= 7; ++i) {
+            EncodedPacket p;
+            p.pts_mono_ns = static_cast<uint64_t>(i) * 40000000ULL;
+            p.is_idr = false;
+            p.data = {0x00, 0x00, 0x00, 0x01, 0x41, 0x9A};
+            ring.push(p);
+        }
+        auto snap = ring.snapshot_idr_aligned();
+        assert(snap.size() == 4);
+        assert(snap.front().is_idr && snap.front().pts_mono_ns == 4 * 40000000ULL);
+        assert(!snap.back().is_idr && snap.back().pts_mono_ns == 7 * 40000000ULL);
+    }
+
     std::string tmp_dir = "/tmp/rk3576_rec_test_" + std::to_string(getpid());
     std::filesystem::remove_all(tmp_dir);
+    std::filesystem::create_directories(tmp_dir);
+
+    // Plant an orphaned .tmp file to verify startup crash-recovery cleanup
+    std::string orphan_tmp = tmp_dir + "/alarm_9999_000.mp4.tmp";
+    {
+        int fd = open(orphan_tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        assert(fd >= 0);
+        const char dummy[] = "partial";
+        assert(write(fd, dummy, sizeof(dummy)) == static_cast<ssize_t>(sizeof(dummy)));
+        close(fd);
+    }
 
     EdgeVisionConfig cfg;
     cfg.enable_prerecord = true;
+    cfg.codec = VideoCodec::H264;
+    cfg.width = 64;
+    cfg.height = 64;
+    cfg.active_fps = 25;
     cfg.record_format = RecordFormat::FMP4;
     cfg.record_dir = tmp_dir;
-    cfg.record_pool_files = 3;
-    cfg.record_file_size_mb = 1;
+    cfg.record_pool_files = 4;
     cfg.record_fdatasync_sec = 1;
     cfg.record_queue_capacity = 8;
+    cfg.prerecord_seconds = 5;
+    cfg.postrecord_seconds = 1;
+
+    // Minimal valid H.264 Baseline Annex-B SPS + PPS + IDR + non-IDR slice
+    const std::vector<uint8_t> h264_sps_pps = {
+        0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xC0, 0x0A, 0xD9, 0x01, 0x10, 0x89, 0x40,
+        0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x38, 0x80
+    };
+    std::vector<uint8_t> h264_idr = h264_sps_pps;
+    const uint8_t idr_slice[] = {0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x00, 0x33, 0xFF};
+    h264_idr.insert(h264_idr.end(), std::begin(idr_slice), std::end(idr_slice));
+    const std::vector<uint8_t> h264_p = {0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x24, 0x6C, 0x40};
 
     size_t mirrored = 0;
     AsyncRecorder rec(cfg, [&](const uint8_t*, size_t len) { mirrored += len; });
+    rec.set_video_params(VideoCodec::H264, 64, 64, h264_sps_pps);
     assert(rec.start());
 
-    for (int i = 0; i < 40; ++i) {
+    // Orphan .tmp file must be cleaned on startup
+    assert(!std::filesystem::exists(orphan_tmp));
+    assert(rec.stats().tmp_cleaned_count == 1);
+
+    // Feed pre-record frames (idle RAM ring only, zero disk files yet)
+    struct timespec ts {};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t base_ns = static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+    for (int i = 0; i < 15; ++i) {
         EncodedPacket pkt;
-        pkt.pts_mono_ns = static_cast<uint64_t>(i) * 40000000ULL;
-        pkt.is_idr = (i % 10 == 0);
-        pkt.data.assign(512, 0xAB);
-        rec.enqueue_nonblocking(std::move(pkt));
+        pkt.pts_mono_ns = base_ns + static_cast<uint64_t>(i) * 40000000ULL;
+        pkt.is_idr = (i == 3 || i == 10);
+        pkt.data = pkt.is_idr ? h264_idr : h264_p;
+        assert(rec.enqueue_nonblocking(std::move(pkt)));
     }
-    rec.trigger_alarm_flush();
-    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    assert(rec.files_committed() == 0);
+
+    // Trigger alarm: splices IDR-aligned pre-record + post-record
+    rec.on_alarm_trigger(1, base_ns + 15 * 40000000ULL);
+    for (int i = 15; i < 30; ++i) {
+        EncodedPacket pkt;
+        pkt.pts_mono_ns = base_ns + static_cast<uint64_t>(i) * 40000000ULL;
+        pkt.is_idr = (i % 10 == 0);
+        pkt.data = pkt.is_idr ? h264_idr : h264_p;
+        rec.enqueue_nonblocking(std::move(pkt));
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+
+    // Stop drains & finalizes active session with dual fsync (file fsync + rename + dir fsync)
     rec.stop();
 
-    assert(rec.dir_fsync_count() >= 1);
-    assert(rec.init_header_sync_count() >= 1);
-    assert(rec.fdatasync_count() >= 2);
+    RecorderStats st = rec.stats();
+    assert(st.files_committed == 1);
+    assert(st.file_fsync_count >= 1);
+    assert(st.dir_fsync_count >= 2); // 1 for tmp cleanup + 1 for atomic commit
+    assert(st.fsync_err_cnt == 0);
+    assert(st.mux_err_cnt == 0);
     assert(mirrored > 0);
-    struct stat st {};
-    std::string seg0 = tmp_dir + "/seg_000.mp4";
-    assert(stat(seg0.c_str(), &st) == 0 && st.st_size == 1024 * 1024);
-    ino_t first_inode = st.st_ino;
 
-    // Validate ISO BMFF boxes walk cleanly: ftyp -> moov -> (moof+mdat)* -> free -> EOF
-    int fd = open(seg0.c_str(), O_RDONLY);
+    std::string final_file = tmp_dir + "/" + rec.last_committed_file();
+    assert(!rec.last_committed_file().empty());
+    assert(std::filesystem::exists(final_file));
+    assert(!std::filesystem::exists(final_file + ".tmp"));
+    struct stat fst {};
+    assert(stat(final_file.c_str(), &fst) == 0 && fst.st_size > 32);
+
+#ifdef HAVE_FFMPEG
+    // Verify FFmpeg generated a valid ISO BMFF fMP4 container starting with 'ftyp'
+    uint8_t hdr[8]{};
+    int fd = open(final_file.c_str(), O_RDONLY);
     assert(fd >= 0);
-    uint64_t off = 0;
-    int seen_ftyp = 0, seen_moov = 0, seen_moof = 0, seen_mdat = 0, seen_free = 0;
-    while (off + 8 <= static_cast<uint64_t>(st.st_size)) {
-        uint8_t h[8];
-        assert(pread(fd, h, 8, static_cast<off_t>(off)) == 8);
-        uint32_t sz = (uint32_t(h[0]) << 24) | (uint32_t(h[1]) << 16) | (uint32_t(h[2]) << 8) | uint32_t(h[3]);
-        assert(sz >= 8 && off + sz <= static_cast<uint64_t>(st.st_size));
-        if (std::memcmp(h + 4, "ftyp", 4) == 0) seen_ftyp = 1;
-        else if (std::memcmp(h + 4, "moov", 4) == 0) seen_moov = 1;
-        else if (std::memcmp(h + 4, "moof", 4) == 0) seen_moof++;
-        else if (std::memcmp(h + 4, "mdat", 4) == 0) seen_mdat++;
-        else if (std::memcmp(h + 4, "free", 4) == 0) seen_free = 1;
-        off += sz;
-    }
+    assert(read(fd, hdr, sizeof(hdr)) == static_cast<ssize_t>(sizeof(hdr)));
     close(fd);
-    assert(off == static_cast<uint64_t>(st.st_size));
-    assert(seen_ftyp && seen_moov && seen_moof >= 1 && seen_mdat >= 1 && seen_free);
+    assert(std::memcmp(hdr + 4, "ftyp", 4) == 0);
+#endif
 
-    // Re-open pool to verify NO O_TRUNC (same inode preserved)
+    // 2. Bounded queue backpressure drop check (never blocks producer)
     {
-        AsyncRecorder rec2(cfg);
-        assert(rec2.start());
-        rec2.stop();
-        struct stat st2 {};
-        assert(stat(seg0.c_str(), &st2) == 0 && st2.st_ino == first_inode && st2.st_size == 1024 * 1024);
+        EdgeVisionConfig qcfg = cfg;
+        qcfg.record_queue_capacity = 4;
+        AsyncRecorder qrec(qcfg);
+        // Trigger alarm before start() so io_thread_ does not drain the queue yet
+        qrec.on_alarm_trigger(2, base_ns);
+        int dropped = 0;
+        for (int i = 0; i < 20; ++i) {
+            EncodedPacket pkt;
+            pkt.pts_mono_ns = base_ns + static_cast<uint64_t>(i) * 40000000ULL;
+            pkt.is_idr = (i == 0);
+            pkt.data = h264_p;
+            if (!qrec.enqueue_nonblocking(std::move(pkt))) ++dropped;
+        }
+        assert(dropped == 16);
+        assert(qrec.dropped_frames() == 16);
+        assert(qrec.queue_depth() == 4);
     }
 
     std::filesystem::remove_all(tmp_dir);
-    std::printf("[PASS] AsyncRecorder fMP4 ftyp+moov sync, free tail, no O_TRUNC, dir fsync\n");
+    std::printf("[PASS] AsyncRecorder IDR prerecord, FFmpeg=%d mux, bounded queue & dual fsync\n",
+                st.ffmpeg_active ? 1 : 0);
 }
 
 void test_audio_xrun_and_disconnect_degrade() {

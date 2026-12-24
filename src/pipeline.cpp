@@ -229,6 +229,8 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     }
 
     npu_worker_.start();
+    recorder_.set_video_params(cfg_.codec, cfg_.width, cfg_.height,
+                               use_mpp_ ? mpp_encoder_.codec_header() : std::vector<uint8_t>{});
     recorder_.start();
     audio_.start();
 
@@ -244,6 +246,7 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     uint64_t idr_count = 0;
     uint64_t alarm_event_id = 0;
     bool alarm_active_state = false;
+    bool synthetic_alarm_fired = false;
     uint64_t last_det_recv_ns = 0;
     int last_det_src_w = cfg_.width;
     int last_det_src_h = cfg_.height;
@@ -363,8 +366,19 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
             npu_worker_.try_push(frame);
         }
 
+        // Optional deterministic alarm trigger for board/CI pre-record verification (--trigger-alarm-sec)
+        bool synthetic_trigger_now = false;
+        if (cfg_.trigger_alarm_sec > 0 && !synthetic_alarm_fired &&
+            (t_pre1 - start_ns) >= static_cast<uint64_t>(cfg_.trigger_alarm_sec) * 1000000000ULL) {
+            synthetic_alarm_fired = true;
+            synthetic_trigger_now = true;
+        }
+
         // 4. Event-driven bitrate FSM (no RTCP ABR) & lightweight alarm state hook
         EncoderDirective enc_dir = fsm_.step(!tracks.empty(), t_pre1);
+        if (synthetic_trigger_now) {
+            enc_dir.alarm_triggered = true;
+        }
         if (alarm_active_state && enc_dir.state == IPC_FSM_IDLE) {
             alarm_active_state = false;
             if (alarm_event_cb_) {
@@ -444,7 +458,6 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                 alarm_active_state = true;
                 ipc_.append_log(IPC_LOG_INFO, "FSM IDLE->ACTIVE alarm triggered (min_qp=" +
                                 std::to_string(enc_dir.idr_min_qp) + ")");
-                recorder_.trigger_alarm_flush();
 
                 IpcAlarmEvent ev{};
                 ev.event_id = ++alarm_event_id;
@@ -473,12 +486,16 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                     hook_ev.bbox[2] = static_cast<int>(primary.w);
                     hook_ev.bbox[3] = static_cast<int>(primary.h);
                 }
+                // Step 2.3: AlarmTriggerEvent drives IDR-aligned pre-record + FFmpeg mux + dual fsync.
+                recorder_.on_alarm_trigger(hook_ev.event_id, hook_ev.trigger_mono_ns);
                 if (alarm_event_cb_) {
                     alarm_event_cb_(hook_ev);
                 }
                 const char* ext = (cfg_.record_format == RecordFormat::MPEG_TS) ? "ts" : "mp4";
                 std::snprintf(ev.prerecord_file, sizeof(ev.prerecord_file),
-                              "seg_%03u.%s", recorder_.active_segment_idx(), ext);
+                              "alarm_%04lu_%03u.%s",
+                              static_cast<unsigned long>(ev.event_id),
+                              recorder_.active_segment_idx(), ext);
                 ipc_.publish_alarm(ev);
             }
         }
@@ -601,6 +618,7 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     NpuStats nst = npu_worker_.stats();
     npu_worker_.stop();
     recorder_.stop();
+    const RecorderStats rec_st = recorder_.stats();
     if (dump_fp) {
         std::fflush(dump_fp);
         std::fclose(dump_fp);
@@ -615,7 +633,7 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
     if (use_v4l2_) {
         V4L2CaptureStats vst = v4l2_capture_.stats();
         v4l2_capture_.stop();
-        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (bp_drop=%lu sw_drop=%lu pts_reg=%lu max_pts_gap_ms=%lu mpp_rc_upd=%lu v4l2_bufs=%u dqbuf=%lu qbuf=%lu qerr=%lu inflight=%u mpp=%s mpp_ok=%lu mpp_idr=%lu mpp_kb=%lu mpp_err=%lu rga_ok=%lu rga_err=%lu rga_zc=%d zlm_port=%u zlm_frm=%lu zlm_nalu=%lu rknn_hw=%d rknn_cores=%u rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu rknn_err=%lu rknn_c0=%lu rknn_c1=%lu tracker_active_tracks=%u roi_updates_total=%lu roi_throttled_total=%lu roi_apply_err_cnt=%lu)\n",
+        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (bp_drop=%lu sw_drop=%lu pts_reg=%lu max_pts_gap_ms=%lu mpp_rc_upd=%lu v4l2_bufs=%u dqbuf=%lu qbuf=%lu qerr=%lu inflight=%u mpp=%s mpp_ok=%lu mpp_idr=%lu mpp_kb=%lu mpp_err=%lu rga_ok=%lu rga_err=%lu rga_zc=%d zlm_port=%u zlm_frm=%lu zlm_nalu=%lu rknn_hw=%d rknn_cores=%u rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu rknn_err=%lu rknn_c0=%lu rknn_c1=%lu tracker_active_tracks=%u roi_updates_total=%lu roi_throttled_total=%lu roi_apply_err_cnt=%lu rec_ffmpeg=%d rec_files=%lu rec_drop=%lu rec_fsync_file=%lu rec_fsync_dir=%lu rec_fsync_err=%lu rec_mux_err=%lu rec_write_ms=%u)\n",
                     static_cast<unsigned long>(cap_mb.cap_seq.load(std::memory_order_relaxed)),
                     static_cast<unsigned long>(encoded_seq),
                     static_cast<unsigned long>(cap_mb.bp_drops.load(std::memory_order_relaxed)),
@@ -651,9 +669,17 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                     final_rst.tracker_active_tracks,
                     static_cast<unsigned long>(final_rst.roi_updates_total),
                     static_cast<unsigned long>(final_rst.roi_throttled_total),
-                    static_cast<unsigned long>(final_rst.roi_apply_err_cnt));
+                    static_cast<unsigned long>(final_rst.roi_apply_err_cnt),
+                    rec_st.ffmpeg_active ? 1 : 0,
+                    static_cast<unsigned long>(rec_st.files_committed),
+                    static_cast<unsigned long>(rec_st.dropped_frames),
+                    static_cast<unsigned long>(rec_st.file_fsync_count),
+                    static_cast<unsigned long>(rec_st.dir_fsync_count),
+                    static_cast<unsigned long>(rec_st.fsync_err_cnt),
+                    static_cast<unsigned long>(rec_st.mux_err_cnt),
+                    rec_st.max_write_ms);
     } else {
-        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu pool=%zu acq=%lu rec=%lu rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu tracker_active_tracks=%u roi_updates_total=%lu roi_throttled_total=%lu roi_apply_err_cnt=%lu)\n",
+        std::printf("[edge_vision] exited cleanly after %lu cap / %lu enc (sw_drop=%lu mpp_rc_upd=%lu pool=%zu acq=%lu rec=%lu rknn_in_fps=%.2f rknn_drop_cnt=%lu rknn_p99_ms=%.2f rknn_ok=%lu tracker_active_tracks=%u roi_updates_total=%lu roi_throttled_total=%lu roi_apply_err_cnt=%lu rec_ffmpeg=%d rec_files=%lu rec_drop=%lu rec_fsync_file=%lu rec_fsync_dir=%lu rec_fsync_err=%lu rec_write_ms=%u)\n",
                     static_cast<unsigned long>(frame_seq),
                     static_cast<unsigned long>(encoded_seq),
                     static_cast<unsigned long>(sw_dropped_pre_enc),
@@ -668,7 +694,14 @@ int EdgeVisionPipeline::run(int duration_sec, bool force_self_test) {
                     final_rst.tracker_active_tracks,
                     static_cast<unsigned long>(final_rst.roi_updates_total),
                     static_cast<unsigned long>(final_rst.roi_throttled_total),
-                    static_cast<unsigned long>(final_rst.roi_apply_err_cnt));
+                    static_cast<unsigned long>(final_rst.roi_apply_err_cnt),
+                    rec_st.ffmpeg_active ? 1 : 0,
+                    static_cast<unsigned long>(rec_st.files_committed),
+                    static_cast<unsigned long>(rec_st.dropped_frames),
+                    static_cast<unsigned long>(rec_st.file_fsync_count),
+                    static_cast<unsigned long>(rec_st.dir_fsync_count),
+                    static_cast<unsigned long>(rec_st.fsync_err_cnt),
+                    rec_st.max_write_ms);
     }
     return 0;
 }

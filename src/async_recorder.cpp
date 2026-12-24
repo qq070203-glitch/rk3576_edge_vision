@@ -5,9 +5,20 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
+
+#ifdef HAVE_FFMPEG
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/avutil.h>
+#include <libavutil/opt.h>
+}
+#endif
 
 namespace edge_vision {
 
@@ -34,189 +45,96 @@ bool mkdir_p(const std::string& path) {
     return true;
 }
 
-void write_all(int fd, const uint8_t* data, size_t len) {
+bool ends_with(const std::string& s, const std::string& suffix) {
+    return s.size() >= suffix.size() &&
+           s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+#ifndef HAVE_FFMPEG
+bool write_all_fd(int fd, const uint8_t* data, size_t len) {
     size_t off = 0;
     while (off < len) {
         ssize_t n = write(fd, data + off, len - off);
         if (n < 0) {
             if (errno == EINTR) continue;
-            break;
+            return false;
         }
         off += static_cast<size_t>(n);
     }
+    return true;
 }
+#endif
 
-void append_u32_be(std::vector<uint8_t>& out, uint32_t v) {
-    out.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
-    out.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
-    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
-    out.push_back(static_cast<uint8_t>(v & 0xFF));
+#ifdef HAVE_FFMPEG
+// Extracts Annex-B parameter sets (SPS/PPS for H.264, VPS/SPS/PPS for H.265)
+// from an IDR packet if codec_header was not explicitly provided.
+std::vector<uint8_t> extract_annexb_param_sets(const std::vector<uint8_t>& data, VideoCodec codec) {
+    std::vector<uint8_t> out;
+    if (data.size() < 5) return out;
+
+    auto find_sc = [&](size_t from, size_t* sc_len) -> size_t {
+        for (size_t i = from; i + 3 < data.size(); ++i) {
+            if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
+                *sc_len = 3;
+                return i;
+            }
+            if (i + 4 < data.size() &&
+                data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 0 && data[i + 3] == 1) {
+                *sc_len = 4;
+                return i;
+            }
+        }
+        return data.size();
+    };
+
+    size_t sc_len = 0;
+    size_t pos = find_sc(0, &sc_len);
+    while (pos < data.size()) {
+        size_t body = pos + sc_len;
+        size_t next_sc_len = 0;
+        size_t next = find_sc(body, &next_sc_len);
+        if (body < next) {
+            uint8_t hdr = data[body];
+            bool is_param = false;
+            if (codec == VideoCodec::H264) {
+                uint8_t nt = hdr & 0x1F;
+                is_param = (nt == 7 || nt == 8); // SPS / PPS
+            } else {
+                uint8_t nt = (hdr >> 1) & 0x3F;
+                is_param = (nt == 32 || nt == 33 || nt == 34); // VPS / SPS / PPS
+            }
+            if (is_param) {
+                out.insert(out.end(), data.begin() + static_cast<std::ptrdiff_t>(pos),
+                           data.begin() + static_cast<std::ptrdiff_t>(next));
+            }
+        }
+        pos = next;
+        sc_len = next_sc_len;
+    }
+    return out;
 }
-
-void append_u64_be(std::vector<uint8_t>& out, uint64_t v) {
-    append_u32_be(out, static_cast<uint32_t>(v >> 32));
-    append_u32_be(out, static_cast<uint32_t>(v & 0xFFFFFFFFULL));
-}
-
-void append_fourcc(std::vector<uint8_t>& out, const char tag[4]) {
-    out.push_back(static_cast<uint8_t>(tag[0]));
-    out.push_back(static_cast<uint8_t>(tag[1]));
-    out.push_back(static_cast<uint8_t>(tag[2]));
-    out.push_back(static_cast<uint8_t>(tag[3]));
-}
-
-std::vector<uint8_t> make_box(const char tag[4], const std::vector<uint8_t>& payload) {
-    std::vector<uint8_t> box;
-    box.reserve(8 + payload.size());
-    append_u32_be(box, static_cast<uint32_t>(8 + payload.size()));
-    append_fourcc(box, tag);
-    box.insert(box.end(), payload.begin(), payload.end());
-    return box;
-}
-
-std::vector<uint8_t> build_fmp4_ftyp() {
-    std::vector<uint8_t> p;
-    append_fourcc(p, "isom");
-    append_u32_be(p, 0x00000200U); // minor version
-    append_fourcc(p, "isom");
-    append_fourcc(p, "iso6");
-    append_fourcc(p, "mp41");
-    return make_box("ftyp", p);
-}
-
-std::vector<uint8_t> build_fmp4_moov() {
-    // Minimal valid ISO BMFF moov = mvhd + mvex(trex)
-    std::vector<uint8_t> mvhd;
-    append_u32_be(mvhd, 0);     // version/flags
-    append_u32_be(mvhd, 0);     // creation_time
-    append_u32_be(mvhd, 0);     // modification_time
-    append_u32_be(mvhd, 90000); // timescale = 90kHz
-    append_u32_be(mvhd, 0);     // duration = 0 (fragmented)
-    append_u32_be(mvhd, 0x00010000U); // rate 1.0
-    mvhd.push_back(0x01); mvhd.push_back(0x00); // volume 1.0
-    mvhd.resize(mvhd.size() + 10, 0); // reserved
-    // Identity matrix (36 bytes)
-    const uint32_t matrix[9] = {0x00010000U, 0, 0, 0, 0x00010000U, 0, 0, 0, 0x40000000U};
-    for (uint32_t m : matrix) append_u32_be(mvhd, m);
-    mvhd.resize(mvhd.size() + 24, 0); // pre_defined
-    append_u32_be(mvhd, 2); // next_track_ID
-
-    std::vector<uint8_t> trex;
-    append_u32_be(trex, 0); // version/flags
-    append_u32_be(trex, 1); // track_ID = 1
-    append_u32_be(trex, 1); // default_sample_description_index
-    append_u32_be(trex, 3600); // default_sample_duration (25fps @ 90kHz)
-    append_u32_be(trex, 0); // default_sample_size
-    append_u32_be(trex, 0); // default_sample_flags
-
-    auto mvhd_box = make_box("mvhd", mvhd);
-    auto trex_box = make_box("trex", trex);
-    auto mvex_box = make_box("mvex", trex_box);
-
-    std::vector<uint8_t> moov_payload;
-    moov_payload.insert(moov_payload.end(), mvhd_box.begin(), mvhd_box.end());
-    moov_payload.insert(moov_payload.end(), mvex_box.begin(), mvex_box.end());
-    return make_box("moov", moov_payload);
-}
-
-std::vector<uint8_t> build_fmp4_moof(uint32_t seq_num, uint64_t decode_time,
-                                     uint32_t sample_size, bool is_idr) {
-    std::vector<uint8_t> mfhd;
-    append_u32_be(mfhd, 0);
-    append_u32_be(mfhd, seq_num);
-    auto mfhd_box = make_box("mfhd", mfhd);
-
-    std::vector<uint8_t> tfhd;
-    append_u32_be(tfhd, 0x00020000U); // default-base-is-moof
-    append_u32_be(tfhd, 1);           // track_ID = 1
-    auto tfhd_box = make_box("tfhd", tfhd);
-
-    std::vector<uint8_t> tfdt;
-    append_u32_be(tfdt, 0x01000000U); // version 1 (64-bit baseMediaDecodeTime)
-    append_u64_be(tfdt, decode_time);
-    auto tfdt_box = make_box("tfdt", tfdt);
-
-    std::vector<uint8_t> trun;
-    append_u32_be(trun, 0x00000701U); // data-offset + duration + size + flags
-    append_u32_be(trun, 1);           // sample_count = 1
-    // data_offset patched below after moof size is known
-    append_u32_be(trun, 0);
-    append_u32_be(trun, 3600);
-    append_u32_be(trun, sample_size);
-    append_u32_be(trun, is_idr ? 0x02000000U : 0x01010000U);
-    auto trun_box = make_box("trun", trun);
-
-    std::vector<uint8_t> traf_payload;
-    traf_payload.insert(traf_payload.end(), tfhd_box.begin(), tfhd_box.end());
-    traf_payload.insert(traf_payload.end(), tfdt_box.begin(), tfdt_box.end());
-    traf_payload.insert(traf_payload.end(), trun_box.begin(), trun_box.end());
-    auto traf_box = make_box("traf", traf_payload);
-
-    std::vector<uint8_t> moof_payload;
-    moof_payload.insert(moof_payload.end(), mfhd_box.begin(), mfhd_box.end());
-    moof_payload.insert(moof_payload.end(), traf_box.begin(), traf_box.end());
-    auto moof_box = make_box("moof", moof_payload);
-
-    // Patch trun data_offset = moof_box.size() + 8 (mdat header)
-    uint32_t data_offset = static_cast<uint32_t>(moof_box.size() + 8);
-    size_t trun_data_off_pos = moof_box.size() - 16;
-    moof_box[trun_data_off_pos + 0] = static_cast<uint8_t>((data_offset >> 24) & 0xFF);
-    moof_box[trun_data_off_pos + 1] = static_cast<uint8_t>((data_offset >> 16) & 0xFF);
-    moof_box[trun_data_off_pos + 2] = static_cast<uint8_t>((data_offset >> 8) & 0xFF);
-    moof_box[trun_data_off_pos + 3] = static_cast<uint8_t>(data_offset & 0xFF);
-    return moof_box;
-}
-
-void build_ts_pat(uint8_t pkt[188]) {
-    std::memset(pkt, 0xFF, 188);
-    pkt[0] = 0x47;
-    pkt[1] = 0x40;
-    pkt[2] = 0x00; // PID 0x0000 PAT
-    pkt[3] = 0x10;
-    pkt[4] = 0x00;
-    pkt[5] = 0x00;
-    pkt[6] = 0xB0;
-    pkt[7] = 0x0D;
-    pkt[8] = 0x00; pkt[9] = 0x01;
-    pkt[10] = 0xC1;
-    pkt[11] = 0x00; pkt[12] = 0x00;
-    pkt[13] = 0x00; pkt[14] = 0x01;
-    pkt[15] = 0xF0; pkt[16] = 0x00;
-    pkt[17] = 0x00; pkt[18] = 0x00; pkt[19] = 0x00; pkt[20] = 0x00;
-}
-
-void build_ts_pmt(uint8_t pkt[188]) {
-    std::memset(pkt, 0xFF, 188);
-    pkt[0] = 0x47;
-    pkt[1] = 0x50;
-    pkt[2] = 0x00; // PID 0x1000 PMT
-    pkt[3] = 0x10;
-    pkt[4] = 0x00;
-    pkt[5] = 0x02;
-    pkt[6] = 0xB0;
-    pkt[7] = 0x12;
-    pkt[8] = 0x00; pkt[9] = 0x01;
-    pkt[10] = 0xC1;
-    pkt[11] = 0x00; pkt[12] = 0x00;
-    pkt[13] = 0xE1; pkt[14] = 0x00;
-    pkt[15] = 0xF0; pkt[16] = 0x00;
-    pkt[17] = 0x1B; pkt[18] = 0xE1; pkt[19] = 0x00; pkt[20] = 0xF0; pkt[21] = 0x00;
-    pkt[22] = 0x00; pkt[23] = 0x00; pkt[24] = 0x00; pkt[25] = 0x00;
-}
+#endif
 
 } // namespace
 
-PrerecordRing::PrerecordRing(int prerecord_seconds)
-    : window_ns_(static_cast<uint64_t>(std::max(1, prerecord_seconds)) * 1000000000ULL) {}
+// =========================================================================
+// PrerecordRing (IDR-Aligned In-Memory Circular Buffer)
+// =========================================================================
+
+PrerecordRing::PrerecordRing(int prerecord_seconds, size_t max_packets)
+    : window_ns_(static_cast<uint64_t>(std::max(1, prerecord_seconds)) * 1000000000ULL),
+      max_packets_(std::max<size_t>(16, max_packets)) {}
 
 void PrerecordRing::push(const EncodedPacket& pkt) {
     std::lock_guard<std::mutex> lock(mutex_);
     packets_.push_back(pkt);
+
+    // Drop frames strictly older than window_ns_, keeping the IDR boundary intact when possible.
     while (!packets_.empty() && pkt.pts_mono_ns > packets_.front().pts_mono_ns &&
            (pkt.pts_mono_ns - packets_.front().pts_mono_ns) > window_ns_) {
         packets_.pop_front();
     }
-    while (packets_.size() > 300) {
+    while (packets_.size() > max_packets_) {
         packets_.pop_front();
     }
 }
@@ -226,15 +144,20 @@ std::vector<EncodedPacket> PrerecordRing::snapshot_idr_aligned() const {
     std::vector<EncodedPacket> out;
     if (packets_.empty()) return out;
 
-    size_t start_idx = 0;
+    size_t idr_idx = packets_.size();
     for (size_t i = 0; i < packets_.size(); ++i) {
         if (!packets_[i].is_audio && packets_[i].is_idr) {
-            start_idx = i;
+            idr_idx = i;
             break;
         }
     }
-    out.reserve(packets_.size() - start_idx);
-    for (size_t i = start_idx; i < packets_.size(); ++i) {
+    if (idr_idx >= packets_.size()) {
+        // No video IDR keyframe in ring yet: never emit non-decodable P/B-only lead-in.
+        return out;
+    }
+
+    out.reserve(packets_.size() - idr_idx);
+    for (size_t i = idr_idx; i < packets_.size(); ++i) {
         out.push_back(packets_[i]);
     }
     return out;
@@ -245,260 +168,455 @@ size_t PrerecordRing::packet_count() const {
     return packets_.size();
 }
 
+void PrerecordRing::clear() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    packets_.clear();
+}
+
+// =========================================================================
+// AsyncRecorder::MuxSession (FFmpeg libavformat or Host Stub)
+// =========================================================================
+
+struct AsyncRecorder::MuxSession {
+    bool open = false;
+    uint64_t event_id = 0;
+    uint32_t seq_idx = 0;
+    std::string final_name;
+    std::string final_path;
+    std::string tmp_path;
+    uint64_t end_mono_ns = 0;
+    uint64_t opened_mono_ns = 0;
+    uint64_t base_pts_ns = 0;
+    int64_t last_pts_90k = -1;
+    uint64_t frames_written = 0;
+    uint64_t bytes_written = 0;
+
+#ifdef HAVE_FFMPEG
+    AVFormatContext* fmt_ctx = nullptr;
+    AVStream* video_st = nullptr;
+    AVPacket* avpkt = nullptr;
+#else
+    int stub_fd = -1;
+#endif
+};
+
+// =========================================================================
+// AsyncRecorder
+// =========================================================================
+
 AsyncRecorder::AsyncRecorder(const EdgeVisionConfig& cfg, TsMirrorFn mirror_cb)
     : enabled_(cfg.enable_prerecord),
       format_(cfg.record_format),
       record_dir_(cfg.record_dir),
-      pool_files_(cfg.record_pool_files),
-      file_size_bytes_(static_cast<uint64_t>(cfg.record_file_size_mb) * 1024ULL * 1024ULL),
-      fdatasync_ns_(static_cast<uint64_t>(cfg.record_fdatasync_sec) * 1000000000ULL),
-      queue_capacity_(cfg.record_queue_capacity),
-      prerecord_(cfg.prerecord_seconds),
-      mirror_cb_(std::move(mirror_cb)) {}
+      pool_files_(std::max(2, cfg.record_pool_files)),
+      fdatasync_ns_(static_cast<uint64_t>(std::max(1, cfg.record_fdatasync_sec)) * 1000000000ULL),
+      queue_capacity_(std::max<size_t>(4, cfg.record_queue_capacity)),
+      postrecord_ns_(static_cast<uint64_t>(std::max(1, cfg.postrecord_seconds)) * 1000000000ULL),
+      prerecord_(cfg.prerecord_seconds, static_cast<size_t>(std::max(1, cfg.prerecord_seconds) * std::max(1, cfg.active_fps) + 60)),
+      mirror_cb_(std::move(mirror_cb)),
+      codec_(cfg.codec),
+      width_(cfg.width),
+      height_(cfg.height),
+      fps_(std::max(1, cfg.active_fps)) {}
 
 AsyncRecorder::~AsyncRecorder() {
     stop();
 }
 
-void AsyncRecorder::fsync_parent_dir() {
-    int dir_fd = open(record_dir_.c_str(), O_RDONLY | O_DIRECTORY);
-    if (dir_fd >= 0) {
-        fsync(dir_fd);
-        close(dir_fd);
-        dir_fsync_count_.fetch_add(1, std::memory_order_relaxed);
+void AsyncRecorder::set_video_params(VideoCodec codec, int width, int height,
+                                     const std::vector<uint8_t>& codec_header) {
+    std::lock_guard<std::mutex> lk(meta_mutex_);
+    codec_ = codec;
+    if (width > 0) width_ = width;
+    if (height > 0) height_ = height;
+    if (!codec_header.empty()) {
+        codec_header_ = codec_header;
     }
 }
 
-bool AsyncRecorder::init_file_pool() {
+bool AsyncRecorder::fsync_file_path(const std::string& path) {
+    int fd = open(path.c_str(), O_RDONLY);
+    if (fd < 0) {
+        fsync_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    int rc = fsync(fd);
+    close(fd);
+    if (rc != 0) {
+        fsync_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    file_fsync_count_.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+bool AsyncRecorder::fsync_parent_dir() {
+    int dir_fd = open(record_dir_.c_str(), O_RDONLY | O_DIRECTORY);
+    if (dir_fd < 0) {
+        fsync_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    int rc = fsync(dir_fd);
+    close(dir_fd);
+    if (rc != 0) {
+        fsync_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    dir_fsync_count_.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+bool AsyncRecorder::cleanup_stale_tmp_files() {
     if (!mkdir_p(record_dir_)) return false;
 
-    const char* ext = (format_ == RecordFormat::FMP4) ? "mp4" : "ts";
-    pool_paths_.clear();
-    pool_paths_.reserve(static_cast<size_t>(pool_files_));
-    bool created_any = false;
+    DIR* d = opendir(record_dir_.c_str());
+    if (!d) return false;
 
-    for (int i = 0; i < pool_files_; ++i) {
-        char buf[512];
-        std::snprintf(buf, sizeof(buf), "%s/seg_%03d.%s", record_dir_.c_str(), i, ext);
-        std::string path(buf);
-        struct stat st {};
-        bool exists = (stat(path.c_str(), &st) == 0);
-
-        // STRICT: NEVER pass O_TRUNC on pre-allocated pool files!
-        int fd = open(path.c_str(), O_RDWR | O_CREAT, 0644);
-        if (fd < 0) return false;
-
-        if (!exists || static_cast<uint64_t>(st.st_size) < file_size_bytes_) {
-            int rc = posix_fallocate(fd, 0, static_cast<off_t>(file_size_bytes_));
-            if (rc != 0) {
-                if (ftruncate(fd, static_cast<off_t>(file_size_bytes_)) != 0) {
-                    close(fd);
-                    return false;
-                }
+    uint64_t removed = 0;
+    while (struct dirent* ent = readdir(d)) {
+        std::string name(ent->d_name);
+        if (name == "." || name == "..") continue;
+        if (ends_with(name, ".tmp")) {
+            std::string full = record_dir_ + "/" + name;
+            if (unlink(full.c_str()) == 0) {
+                ++removed;
             }
-            fdatasync(fd);
-            created_any = true;
         }
-        close(fd);
-        pool_paths_.push_back(std::move(path));
     }
+    closedir(d);
 
-    if (created_any) {
+    if (removed > 0) {
+        tmp_cleaned_count_.fetch_add(removed, std::memory_order_relaxed);
         fsync_parent_dir();
     }
     return true;
 }
 
-void AsyncRecorder::write_ts_headers(int fd, uint64_t* bytes_written) {
-    uint8_t pat[188], pmt[188];
-    build_ts_pat(pat);
-    build_ts_pmt(pmt);
-    write_all(fd, pat, sizeof(pat));
-    write_all(fd, pmt, sizeof(pmt));
-    *bytes_written += 376;
-    if (mirror_cb_) {
-        mirror_cb_(pat, sizeof(pat));
-        mirror_cb_(pmt, sizeof(pmt));
-    }
-}
+void AsyncRecorder::enforce_retention_quota() {
+    DIR* d = opendir(record_dir_.c_str());
+    if (!d) return;
 
-void AsyncRecorder::write_packet_as_ts(int fd, const EncodedPacket& pkt, uint64_t* bytes_written) {
-    if (pkt.data.empty()) return;
-    const uint16_t pid = pkt.is_audio ? 0x0101 : 0x0100;
-    uint8_t* cc = pkt.is_audio ? &ts_cc_audio_ : &ts_cc_video_;
+    const std::string ext = (format_ == RecordFormat::FMP4) ? ".mp4" : ".ts";
+    std::vector<std::pair<time_t, std::string>> files;
 
-    size_t off = 0;
-    bool first = true;
-    while (off < pkt.data.size()) {
-        uint8_t ts[188];
-        std::memset(ts, 0xFF, sizeof(ts));
-        ts[0] = 0x47;
-        ts[1] = static_cast<uint8_t>((first ? 0x40 : 0x00) | ((pid >> 8) & 0x1F));
-        ts[2] = static_cast<uint8_t>(pid & 0xFF);
-        ts[3] = static_cast<uint8_t>(0x10 | ((*cc) & 0x0F));
-        *cc = static_cast<uint8_t>((*cc + 1) & 0x0F);
-
-        size_t hdr_len = 4;
-        if (first) {
-            ts[4] = 0x00; ts[5] = 0x00; ts[6] = 0x01;
-            ts[7] = pkt.is_audio ? 0xC0 : 0xE0;
-            ts[8] = 0x00; ts[9] = 0x00;
-            ts[10] = 0x80; ts[11] = 0x00; ts[12] = 0x00;
-            hdr_len = 13;
-            first = false;
-        }
-        size_t avail = sizeof(ts) - hdr_len;
-        size_t copy_len = std::min(avail, pkt.data.size() - off);
-        std::memcpy(ts + hdr_len, pkt.data.data() + off, copy_len);
-        off += copy_len;
-
-        write_all(fd, ts, sizeof(ts));
-        *bytes_written += sizeof(ts);
-        if (mirror_cb_) {
-            mirror_cb_(ts, sizeof(ts));
+    while (struct dirent* ent = readdir(d)) {
+        std::string name(ent->d_name);
+        if (name.rfind("alarm_", 0) == 0 && ends_with(name, ext)) {
+            std::string full = record_dir_ + "/" + name;
+            struct stat st {};
+            if (stat(full.c_str(), &st) == 0) {
+                files.emplace_back(st.st_mtime, std::move(full));
+            }
         }
     }
-}
+    closedir(d);
 
-void AsyncRecorder::write_ts_null_guard(int fd, uint64_t valid_offset) {
-    if (fd < 0 || valid_offset >= file_size_bytes_) return;
-    uint64_t remain = file_size_bytes_ - valid_offset;
-    uint64_t max_pkts = std::min<uint64_t>(32, remain / 188);
-    if (max_pkts == 0) return;
+    if (static_cast<int>(files.size()) <= pool_files_) return;
 
-    uint8_t null_pkt[188];
-    std::memset(null_pkt, 0xFF, sizeof(null_pkt));
-    null_pkt[0] = 0x47;
-    null_pkt[1] = 0x1F;
-    null_pkt[2] = 0xFF; // Null PID 0x1FFF prevents splicing into stale tail packets
-    null_pkt[3] = 0x10;
+    std::sort(files.begin(), files.end(),
+              [](const auto& a, const auto& b) {
+                  if (a.first != b.first) return a.first < b.first;
+                  return a.second < b.second;
+              });
 
-    lseek(fd, static_cast<off_t>(valid_offset), SEEK_SET);
-    for (uint64_t i = 0; i < max_pkts; ++i) {
-        write_all(fd, null_pkt, sizeof(null_pkt));
+    size_t to_remove = files.size() - static_cast<size_t>(pool_files_);
+    bool any_removed = false;
+    for (size_t i = 0; i < to_remove; ++i) {
+        if (unlink(files[i].second.c_str()) == 0) {
+            any_removed = true;
+        }
     }
-    lseek(fd, static_cast<off_t>(valid_offset), SEEK_SET);
+    if (any_removed) {
+        fsync_parent_dir();
+    }
 }
 
-void AsyncRecorder::write_fmp4_init_header(int fd, uint64_t* bytes_written) {
-    auto ftyp = build_fmp4_ftyp();
-    auto moov = build_fmp4_moov();
-    write_all(fd, ftyp.data(), ftyp.size());
-    write_all(fd, moov.data(), moov.size());
-    *bytes_written += ftyp.size() + moov.size();
-    fmp4_seq_num_ = 1;
-    fmp4_base_decode_time_ = 0;
+bool AsyncRecorder::open_mux_session(MuxSession& sess, uint64_t event_id, uint32_t seq_idx,
+                                     const EncodedPacket* first_video_pkt) {
+    abort_mux_session(sess);
 
+    const char* ext = (format_ == RecordFormat::FMP4) ? "mp4" : "ts";
+    char fname[128];
+    std::snprintf(fname, sizeof(fname), "alarm_%04lu_%03u.%s",
+                  static_cast<unsigned long>(event_id), seq_idx, ext);
+    sess.event_id = event_id;
+    sess.seq_idx = seq_idx;
+    sess.final_name = fname;
+    sess.final_path = record_dir_ + "/" + sess.final_name;
+    sess.tmp_path = sess.final_path + ".tmp";
+    sess.opened_mono_ns = mono_ns();
+    sess.base_pts_ns = first_video_pkt ? first_video_pkt->pts_mono_ns : 0;
+    sess.last_pts_90k = -1;
+    sess.frames_written = 0;
+    sess.bytes_written = 0;
+
+    VideoCodec codec;
+    int width;
+    int height;
+    std::vector<uint8_t> header;
+    {
+        std::lock_guard<std::mutex> lk(meta_mutex_);
+        codec = codec_;
+        width = width_;
+        height = height_;
+        header = codec_header_;
+    }
+
+#ifdef HAVE_FFMPEG
+    const char* fmt_name = (format_ == RecordFormat::FMP4) ? "mp4" : "mpegts";
+    int rc = avformat_alloc_output_context2(&sess.fmt_ctx, nullptr, fmt_name, sess.tmp_path.c_str());
+    if (rc < 0 || !sess.fmt_ctx) {
+        mux_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+        std::fprintf(stderr, "[recorder] ERROR: avformat_alloc_output_context2(%s) failed: %d\n",
+                     fmt_name, rc);
+        return false;
+    }
+
+    sess.video_st = avformat_new_stream(sess.fmt_ctx, nullptr);
+    if (!sess.video_st) {
+        mux_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+        abort_mux_session(sess);
+        return false;
+    }
+
+    AVCodecParameters* par = sess.video_st->codecpar;
+    par->codec_type = AVMEDIA_TYPE_VIDEO;
+    par->codec_id = (codec == VideoCodec::H265) ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264;
+    par->width = width;
+    par->height = height;
+    par->format = AV_PIX_FMT_NV12;
+    par->codec_tag = 0;
+
+    if (header.empty() && first_video_pkt && !first_video_pkt->data.empty()) {
+        header = extract_annexb_param_sets(first_video_pkt->data, codec);
+    }
+    if (!header.empty()) {
+        par->extradata = static_cast<uint8_t*>(
+            av_mallocz(header.size() + AV_INPUT_BUFFER_PADDING_SIZE));
+        if (par->extradata) {
+            std::memcpy(par->extradata, header.data(), header.size());
+            par->extradata_size = static_cast<int>(header.size());
+        }
+    }
+
+    sess.video_st->time_base = AVRational{1, 90000};
+    sess.video_st->avg_frame_rate = AVRational{fps_, 1};
+
+    if (!(sess.fmt_ctx->oformat->flags & AVFMT_NOFILE)) {
+        rc = avio_open(&sess.fmt_ctx->pb, sess.tmp_path.c_str(), AVIO_FLAG_WRITE);
+        if (rc < 0) {
+            mux_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+            std::fprintf(stderr, "[recorder] ERROR: avio_open(%s) failed: %d\n",
+                         sess.tmp_path.c_str(), rc);
+            abort_mux_session(sess);
+            return false;
+        }
+    }
+
+    AVDictionary* opts = nullptr;
+    if (format_ == RecordFormat::FMP4) {
+        // Fragmented MP4: immediately playable & power-loss resilient per GOP fragment.
+        av_dict_set(&opts, "movflags", "frag_keyframe+empty_moov+default_base_moof", 0);
+    }
+    rc = avformat_write_header(sess.fmt_ctx, &opts);
+    av_dict_free(&opts);
+    if (rc < 0) {
+        mux_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+        std::fprintf(stderr, "[recorder] ERROR: avformat_write_header(%s) failed: %d\n",
+                     sess.tmp_path.c_str(), rc);
+        abort_mux_session(sess);
+        return false;
+    }
+
+    sess.avpkt = av_packet_alloc();
+    if (!sess.avpkt) {
+        mux_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+        abort_mux_session(sess);
+        return false;
+    }
+#else
+    (void)codec;
+    (void)width;
+    (void)height;
+    (void)header;
+    sess.stub_fd = open(sess.tmp_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (sess.stub_fd < 0) {
+        mux_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    const char magic[8] = {'R', 'K', 'S', 'T', 'U', 'B', '0', '1'};
+    write_all_fd(sess.stub_fd, reinterpret_cast<const uint8_t*>(magic), sizeof(magic));
+    sess.bytes_written += sizeof(magic);
+#endif
+
+    sess.open = true;
+    active_segment_idx_.store(seq_idx, std::memory_order_relaxed);
+    return true;
+}
+
+bool AsyncRecorder::write_mux_packet(MuxSession& sess, const EncodedPacket& pkt) {
+    if (!sess.open || pkt.data.empty() || pkt.is_audio) return true;
+
+    if (sess.base_pts_ns == 0 && pkt.pts_mono_ns > 0) {
+        sess.base_pts_ns = pkt.pts_mono_ns;
+    }
+    uint64_t rel_ns = (pkt.pts_mono_ns >= sess.base_pts_ns) ? (pkt.pts_mono_ns - sess.base_pts_ns) : 0;
+    int64_t pts_90k = static_cast<int64_t>((rel_ns * 90ULL) / 1000000ULL);
+    const int64_t default_step = std::max<int64_t>(1, 90000 / std::max(1, fps_));
+    if (sess.last_pts_90k >= 0 && pts_90k <= sess.last_pts_90k) {
+        pts_90k = sess.last_pts_90k + default_step;
+    }
+    sess.last_pts_90k = pts_90k;
+
+#ifdef HAVE_FFMPEG
+    av_packet_unref(sess.avpkt);
+    if (av_new_packet(sess.avpkt, static_cast<int>(pkt.data.size())) < 0) {
+        mux_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    std::memcpy(sess.avpkt->data, pkt.data.data(), pkt.data.size());
+    sess.avpkt->stream_index = sess.video_st->index;
+    sess.avpkt->pts = pts_90k;
+    sess.avpkt->dts = pts_90k;
+    sess.avpkt->duration = default_step;
+    if (pkt.is_idr) {
+        sess.avpkt->flags |= AV_PKT_FLAG_KEY;
+    }
+    av_packet_rescale_ts(sess.avpkt, AVRational{1, 90000}, sess.video_st->time_base);
+
+    int rc = av_interleaved_write_frame(sess.fmt_ctx, sess.avpkt);
+    if (rc < 0) {
+        mux_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+#else
+    uint32_t len_be = static_cast<uint32_t>(pkt.data.size());
+    uint8_t hdr[5] = {
+        static_cast<uint8_t>((len_be >> 24) & 0xFF),
+        static_cast<uint8_t>((len_be >> 16) & 0xFF),
+        static_cast<uint8_t>((len_be >> 8) & 0xFF),
+        static_cast<uint8_t>(len_be & 0xFF),
+        static_cast<uint8_t>(pkt.is_idr ? 1 : 0)
+    };
+    if (!write_all_fd(sess.stub_fd, hdr, sizeof(hdr)) ||
+        !write_all_fd(sess.stub_fd, pkt.data.data(), pkt.data.size())) {
+        mux_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+#endif
+
+    ++sess.frames_written;
+    sess.bytes_written += pkt.data.size();
     if (mirror_cb_) {
-        mirror_cb_(ftyp.data(), ftyp.size());
-        mirror_cb_(moov.data(), moov.size());
-    }
-}
-
-void AsyncRecorder::write_fmp4_free_tail(int fd, uint64_t valid_offset, bool zero_guard) {
-    if (fd < 0 || valid_offset + 8 > file_size_bytes_) return;
-    uint64_t free_size = file_size_bytes_ - valid_offset;
-
-    uint8_t hdr[8];
-    hdr[0] = static_cast<uint8_t>((free_size >> 24) & 0xFF);
-    hdr[1] = static_cast<uint8_t>((free_size >> 16) & 0xFF);
-    hdr[2] = static_cast<uint8_t>((free_size >> 8) & 0xFF);
-    hdr[3] = static_cast<uint8_t>(free_size & 0xFF);
-    hdr[4] = 'f'; hdr[5] = 'r'; hdr[6] = 'e'; hdr[7] = 'e';
-
-    lseek(fd, static_cast<off_t>(valid_offset), SEEK_SET);
-    write_all(fd, hdr, sizeof(hdr));
-    if (zero_guard && free_size > 8) {
-        // Clear up to 4KB right after valid boundary to erase stale box headers
-        size_t zlen = static_cast<size_t>(std::min<uint64_t>(4096, free_size - 8));
-        std::vector<uint8_t> zeros(zlen, 0);
-        write_all(fd, zeros.data(), zeros.size());
-    }
-    lseek(fd, static_cast<off_t>(valid_offset), SEEK_SET);
-}
-
-void AsyncRecorder::write_packet_as_fmp4(int fd, const EncodedPacket& pkt, uint64_t* bytes_written) {
-    if (pkt.data.empty()) return;
-    auto moof = build_fmp4_moof(fmp4_seq_num_++, fmp4_base_decode_time_,
-                                static_cast<uint32_t>(pkt.data.size()), pkt.is_idr);
-    fmp4_base_decode_time_ += 3600;
-
-    std::vector<uint8_t> mdat_hdr;
-    append_u32_be(mdat_hdr, static_cast<uint32_t>(8 + pkt.data.size()));
-    append_fourcc(mdat_hdr, "mdat");
-
-    write_all(fd, moof.data(), moof.size());
-    write_all(fd, mdat_hdr.data(), mdat_hdr.size());
-    write_all(fd, pkt.data.data(), pkt.data.size());
-    *bytes_written += moof.size() + mdat_hdr.size() + pkt.data.size();
-
-    if (mirror_cb_) {
-        mirror_cb_(moof.data(), moof.size());
-        mirror_cb_(mdat_hdr.data(), mdat_hdr.size());
         mirror_cb_(pkt.data.data(), pkt.data.size());
     }
-}
-
-void AsyncRecorder::sync_active_segment_with_tail() {
-    if (active_fd_ < 0) return;
-    if (format_ == RecordFormat::FMP4) {
-        write_fmp4_free_tail(active_fd_, active_bytes_written_, /*zero_guard=*/false);
-    } else {
-        write_ts_null_guard(active_fd_, active_bytes_written_);
-    }
-    fdatasync(active_fd_);
-    fdatasync_count_.fetch_add(1, std::memory_order_relaxed);
-    active_valid_bytes_.store(active_bytes_written_, std::memory_order_relaxed);
-}
-
-bool AsyncRecorder::open_segment(size_t idx) {
-    if (active_fd_ >= 0) {
-        sync_active_segment_with_tail();
-        close(active_fd_);
-        active_fd_ = -1;
-    }
-
-    const std::string& path = pool_paths_[idx % pool_paths_.size()];
-    // STRICT: NEVER use O_TRUNC when recycling pre-allocated pool segments!
-    active_fd_ = open(path.c_str(), O_RDWR | O_CREAT, 0644);
-    if (active_fd_ < 0) return false;
-
-    lseek(active_fd_, 0, SEEK_SET);
-    active_bytes_written_ = 0;
-    active_segment_idx_.store(static_cast<uint32_t>(idx % pool_paths_.size()),
-                              std::memory_order_relaxed);
-
-    if (format_ == RecordFormat::FMP4) {
-        write_fmp4_init_header(active_fd_, &active_bytes_written_);
-        // Mask stale tail from previous cycle with trailing 'free' box + zero guard
-        write_fmp4_free_tail(active_fd_, active_bytes_written_, /*zero_guard=*/true);
-        // MUST immediately fdatasync() ftyp+moov init header before any fragments!
-        fdatasync(active_fd_);
-        init_header_sync_count_.fetch_add(1, std::memory_order_relaxed);
-        fdatasync_count_.fetch_add(1, std::memory_order_relaxed);
-    } else {
-        write_ts_headers(active_fd_, &active_bytes_written_);
-        write_ts_null_guard(active_fd_, active_bytes_written_);
-        fdatasync(active_fd_);
-        init_header_sync_count_.fetch_add(1, std::memory_order_relaxed);
-        fdatasync_count_.fetch_add(1, std::memory_order_relaxed);
-    }
-
-    active_valid_bytes_.store(active_bytes_written_, std::memory_order_relaxed);
-    fsync_parent_dir();
     return true;
+}
+
+bool AsyncRecorder::finalize_mux_session(MuxSession& sess) {
+    if (!sess.open) return false;
+    const uint64_t t0 = mono_ns();
+
+#ifdef HAVE_FFMPEG
+    if (sess.avpkt) {
+        av_packet_free(&sess.avpkt);
+    }
+    if (sess.fmt_ctx) {
+        int tr = av_write_trailer(sess.fmt_ctx);
+        if (tr < 0) {
+            mux_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (sess.fmt_ctx->pb) {
+            avio_flush(sess.fmt_ctx->pb);
+            avio_closep(&sess.fmt_ctx->pb);
+        }
+        avformat_free_context(sess.fmt_ctx);
+        sess.fmt_ctx = nullptr;
+        sess.video_st = nullptr;
+    }
+#else
+    if (sess.stub_fd >= 0) {
+        close(sess.stub_fd);
+        sess.stub_fd = -1;
+    }
+#endif
+    sess.open = false;
+
+    if (sess.frames_written == 0) {
+        unlink(sess.tmp_path.c_str());
+        return false;
+    }
+
+    // Dual fsync durability protocol:
+    // 1) fsync(target tmp file) -> data blocks & inode metadata persisted
+    // 2) rename(tmp -> final)   -> atomic directory entry replacement
+    // 3) fsync(parent dir_fd)   -> directory entry persisted across power loss
+    bool file_synced = fsync_file_path(sess.tmp_path);
+    if (rename(sess.tmp_path.c_str(), sess.final_path.c_str()) != 0) {
+        mux_err_cnt_.fetch_add(1, std::memory_order_relaxed);
+        unlink(sess.tmp_path.c_str());
+        return false;
+    }
+    bool dir_synced = fsync_parent_dir();
+
+    const uint32_t elapsed_ms = static_cast<uint32_t>((mono_ns() - t0) / 1000000ULL);
+    last_write_ms_.store(elapsed_ms, std::memory_order_relaxed);
+    uint32_t prev_max = max_write_ms_.load(std::memory_order_relaxed);
+    while (elapsed_ms > prev_max &&
+           !max_write_ms_.compare_exchange_weak(prev_max, elapsed_ms, std::memory_order_relaxed)) {}
+
+    files_committed_.fetch_add(1, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lk(meta_mutex_);
+        last_committed_file_ = sess.final_name;
+    }
+
+    enforce_retention_quota();
+
+    std::fprintf(stderr,
+                 "[recorder] committed %s (frames=%lu bytes=%luB finalize_ms=%u fsync_ok=%d/%d)\n",
+                 sess.final_name.c_str(),
+                 static_cast<unsigned long>(sess.frames_written),
+                 static_cast<unsigned long>(sess.bytes_written),
+                 elapsed_ms, file_synced ? 1 : 0, dir_synced ? 1 : 0);
+    return file_synced && dir_synced;
+}
+
+void AsyncRecorder::abort_mux_session(MuxSession& sess) {
+#ifdef HAVE_FFMPEG
+    if (sess.avpkt) {
+        av_packet_free(&sess.avpkt);
+    }
+    if (sess.fmt_ctx) {
+        if (sess.fmt_ctx->pb) {
+            avio_closep(&sess.fmt_ctx->pb);
+        }
+        avformat_free_context(sess.fmt_ctx);
+        sess.fmt_ctx = nullptr;
+        sess.video_st = nullptr;
+    }
+#else
+    if (sess.stub_fd >= 0) {
+        close(sess.stub_fd);
+        sess.stub_fd = -1;
+    }
+#endif
+    if (!sess.tmp_path.empty()) {
+        unlink(sess.tmp_path.c_str());
+    }
+    sess.open = false;
 }
 
 bool AsyncRecorder::start() {
     if (!enabled_ || io_thread_.joinable()) return true;
-    if (!init_file_pool()) {
-        std::fprintf(stderr, "[recorder] ERROR: failed to init pre-allocated pool in %s\n",
+    if (!cleanup_stale_tmp_files()) {
+        std::fprintf(stderr, "[recorder] ERROR: failed to prepare record_dir '%s'\n",
                      record_dir_.c_str());
         return false;
     }
-    if (!open_segment(0)) return false;
 
     stop_flag_.store(false, std::memory_order_release);
+    recording_active_.store(false, std::memory_order_release);
     io_thread_ = std::thread(&AsyncRecorder::io_loop, this);
     return true;
 }
@@ -508,17 +626,19 @@ void AsyncRecorder::stop() {
     stop_flag_.store(true, std::memory_order_release);
     q_cv_.notify_all();
     io_thread_.join();
-    if (active_fd_ >= 0) {
-        sync_active_segment_with_tail();
-        close(active_fd_);
-        active_fd_ = -1;
-    }
+    recording_active_.store(false, std::memory_order_release);
 }
 
 bool AsyncRecorder::enqueue_nonblocking(EncodedPacket pkt) {
     if (!enabled_) return true;
 
+    // Always maintain the in-memory IDR-aligned pre-record ring (RAM-only, zero flash wear).
     prerecord_.push(pkt);
+
+    // Only push to the bounded disk queue when an alarm recording session is active.
+    if (!recording_active_.load(std::memory_order_acquire)) {
+        return true;
+    }
 
     std::lock_guard<std::mutex> lock(q_mutex_);
     if (queue_.size() >= queue_capacity_) {
@@ -531,47 +651,75 @@ bool AsyncRecorder::enqueue_nonblocking(EncodedPacket pkt) {
     return true;
 }
 
-void AsyncRecorder::trigger_alarm_flush() {
+void AsyncRecorder::on_alarm_trigger(uint64_t event_id, uint64_t trigger_mono_ns) {
     if (!enabled_) return;
-    alarm_flush_pending_.store(true, std::memory_order_release);
+    const uint64_t now = trigger_mono_ns > 0 ? trigger_mono_ns : mono_ns();
+    {
+        std::lock_guard<std::mutex> lock(q_mutex_);
+        pending_alarm_ = true;
+        pending_alarm_id_ = (event_id > 0) ? event_id : ++auto_alarm_seq_;
+        pending_alarm_mono_ns_ = now;
+    }
+    recording_active_.store(true, std::memory_order_release);
     q_cv_.notify_one();
 }
 
-void AsyncRecorder::io_loop() {
-    uint64_t last_sync_ns = mono_ns();
-    size_t seg_idx = 0;
-    const uint64_t reserve_tail = (format_ == RecordFormat::FMP4) ? 512ULL : 512ULL;
+void AsyncRecorder::trigger_alarm_flush() {
+    on_alarm_trigger(0, mono_ns());
+}
 
-    auto write_one = [&](const EncodedPacket& p) {
-        uint64_t needed = p.data.size() + reserve_tail;
-        if (active_bytes_written_ + needed > file_size_bytes_) {
-            seg_idx = (seg_idx + 1) % pool_paths_.size();
-            open_segment(seg_idx);
-        }
-        if (format_ == RecordFormat::FMP4) {
-            write_packet_as_fmp4(active_fd_, p, &active_bytes_written_);
-        } else {
-            write_packet_as_ts(active_fd_, p, &active_bytes_written_);
-        }
-        active_valid_bytes_.store(active_bytes_written_, std::memory_order_relaxed);
-    };
+RecorderStats AsyncRecorder::stats() const {
+    RecorderStats st;
+    st.queue_depth = queue_depth_.load(std::memory_order_relaxed);
+    st.dropped_frames = dropped_frames_.load(std::memory_order_relaxed);
+    st.files_committed = files_committed_.load(std::memory_order_relaxed);
+    st.file_fsync_count = file_fsync_count_.load(std::memory_order_relaxed);
+    st.dir_fsync_count = dir_fsync_count_.load(std::memory_order_relaxed);
+    st.fsync_err_cnt = fsync_err_cnt_.load(std::memory_order_relaxed);
+    st.mux_err_cnt = mux_err_cnt_.load(std::memory_order_relaxed);
+    st.tmp_cleaned_count = tmp_cleaned_count_.load(std::memory_order_relaxed);
+    st.last_write_ms = last_write_ms_.load(std::memory_order_relaxed);
+    st.max_write_ms = max_write_ms_.load(std::memory_order_relaxed);
+    st.active_segment_idx = active_segment_idx_.load(std::memory_order_relaxed);
+#ifdef HAVE_FFMPEG
+    st.ffmpeg_active = true;
+#else
+    st.ffmpeg_active = false;
+#endif
+    st.recording_active = recording_active_.load(std::memory_order_acquire);
+    return st;
+}
+
+std::string AsyncRecorder::last_committed_file() const {
+    std::lock_guard<std::mutex> lk(meta_mutex_);
+    return last_committed_file_;
+}
+
+void AsyncRecorder::io_loop() {
+    MuxSession sess;
+    uint32_t session_seq = 0;
+    uint64_t last_flush_ns = mono_ns();
+    uint64_t last_written_pts_ns = 0;
 
     while (!stop_flag_.load(std::memory_order_acquire)) {
-        if (alarm_flush_pending_.exchange(false, std::memory_order_acq_rel)) {
-            auto pre = prerecord_.snapshot_idr_aligned();
-            for (const auto& p : pre) {
-                write_one(p);
-            }
-        }
-
+        bool alarm_triggered = false;
+        uint64_t alarm_id = 0;
+        uint64_t alarm_ns = 0;
         EncodedPacket pkt;
         bool has_pkt = false;
+
         {
             std::unique_lock<std::mutex> lock(q_mutex_);
-            q_cv_.wait_for(lock, std::chrono::milliseconds(200), [&] {
-                return !queue_.empty() || stop_flag_.load(std::memory_order_acquire) ||
-                       alarm_flush_pending_.load(std::memory_order_acquire);
+            q_cv_.wait_until(lock, std::chrono::system_clock::now() + std::chrono::milliseconds(100), [&] {
+                return pending_alarm_ || !queue_.empty() ||
+                       stop_flag_.load(std::memory_order_acquire);
             });
+            if (pending_alarm_) {
+                alarm_triggered = true;
+                alarm_id = pending_alarm_id_;
+                alarm_ns = pending_alarm_mono_ns_;
+                pending_alarm_ = false;
+            }
             if (!queue_.empty()) {
                 pkt = std::move(queue_.front());
                 queue_.pop_front();
@@ -580,25 +728,114 @@ void AsyncRecorder::io_loop() {
             }
         }
 
-        if (has_pkt && active_fd_ >= 0) {
-            write_one(pkt);
+        if (alarm_triggered) {
+            const uint64_t target_end = alarm_ns + postrecord_ns_;
+            if (sess.open) {
+                // Extend active post-record window seamlessly on consecutive alarms.
+                if (target_end > sess.end_mono_ns) {
+                    sess.end_mono_ns = target_end;
+                }
+            } else {
+                // Take IDR-aligned pre-record snapshot OUTSIDE q_mutex_ (acyclic lock graph).
+                auto pre = prerecord_.snapshot_idr_aligned();
+                const EncodedPacket* first_vid = nullptr;
+                for (const auto& p : pre) {
+                    if (!p.is_audio && p.is_idr) {
+                        first_vid = &p;
+                        break;
+                    }
+                }
+                if (first_vid) {
+                    if (open_mux_session(sess, alarm_id, session_seq++, first_vid)) {
+                        sess.end_mono_ns = target_end;
+                        last_written_pts_ns = 0;
+                        for (const auto& p : pre) {
+                            write_mux_packet(sess, p);
+                            if (p.pts_mono_ns > last_written_pts_ns) {
+                                last_written_pts_ns = p.pts_mono_ns;
+                            }
+                        }
+                        last_flush_ns = mono_ns();
+                    }
+                } else {
+                    // No IDR in pre-record ring yet; wait for next live IDR packet to open session.
+                    sess.event_id = alarm_id;
+                    sess.end_mono_ns = target_end;
+                }
+            }
         }
 
-        uint64_t now = mono_ns();
-        if (active_fd_ >= 0 && (now - last_sync_ns) >= fdatasync_ns_) {
-            sync_active_segment_with_tail();
-            last_sync_ns = now;
+        if (has_pkt) {
+            if (!sess.open && sess.end_mono_ns > 0 && !pkt.is_audio && pkt.is_idr) {
+                if (open_mux_session(sess, sess.event_id, session_seq++, &pkt)) {
+                    last_written_pts_ns = 0;
+                    last_flush_ns = mono_ns();
+                }
+            }
+            if (sess.open) {
+                // Skip packets already spliced from the pre-record snapshot.
+                if (pkt.pts_mono_ns == 0 || pkt.pts_mono_ns > last_written_pts_ns) {
+                    write_mux_packet(sess, pkt);
+                    if (pkt.pts_mono_ns > last_written_pts_ns) {
+                        last_written_pts_ns = pkt.pts_mono_ns;
+                    }
+                }
+            }
+        }
+
+        const uint64_t now = mono_ns();
+        if (sess.open && (now - last_flush_ns) >= fdatasync_ns_) {
+#ifdef HAVE_FFMPEG
+            if (sess.fmt_ctx && sess.fmt_ctx->pb) {
+                avio_flush(sess.fmt_ctx->pb);
+            }
+#endif
+            last_flush_ns = now;
+        }
+
+        if (sess.end_mono_ns > 0 && now >= sess.end_mono_ns) {
+            if (sess.open) {
+                finalize_mux_session(sess);
+            }
+            sess.end_mono_ns = 0;
+            bool still_pending = false;
+            {
+                std::lock_guard<std::mutex> lock(q_mutex_);
+                still_pending = pending_alarm_;
+                if (!still_pending) {
+                    queue_.clear();
+                    queue_depth_.store(0, std::memory_order_relaxed);
+                }
+            }
+            if (!still_pending) {
+                recording_active_.store(false, std::memory_order_release);
+            }
         }
     }
 
-    // Drain remaining packets on clean shutdown
-    std::lock_guard<std::mutex> lock(q_mutex_);
-    while (!queue_.empty() && active_fd_ >= 0) {
-        write_one(queue_.front());
-        queue_.pop_front();
+    // Drain any queued packets for an open session on clean shutdown, then dual-fsync finalize.
+    if (sess.open) {
+        std::deque<EncodedPacket> tail;
+        {
+            std::lock_guard<std::mutex> lock(q_mutex_);
+            tail.swap(queue_);
+            queue_depth_.store(0, std::memory_order_relaxed);
+        }
+        for (const auto& p : tail) {
+            if (p.pts_mono_ns == 0 || p.pts_mono_ns > last_written_pts_ns) {
+                write_mux_packet(sess, p);
+                if (p.pts_mono_ns > last_written_pts_ns) {
+                    last_written_pts_ns = p.pts_mono_ns;
+                }
+            }
+        }
+        finalize_mux_session(sess);
+    } else {
+        std::lock_guard<std::mutex> lock(q_mutex_);
+        queue_.clear();
+        queue_depth_.store(0, std::memory_order_relaxed);
     }
-    queue_depth_.store(0, std::memory_order_relaxed);
-    sync_active_segment_with_tail();
+    recording_active_.store(false, std::memory_order_release);
 }
 
 } // namespace edge_vision

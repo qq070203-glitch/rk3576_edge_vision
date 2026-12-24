@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -22,31 +23,50 @@ struct EncodedPacket {
     std::vector<uint8_t> data;
 };
 
-// 5-second IDR-aligned in-memory circular pre-record buffer.
+// Observable metrics for Step 2.3 (pre-record ring, bounded queue, FFmpeg mux, dual fsync).
+struct RecorderStats {
+    uint32_t queue_depth = 0;
+    uint64_t dropped_frames = 0;
+    uint64_t files_committed = 0;
+    uint64_t file_fsync_count = 0;
+    uint64_t dir_fsync_count = 0;
+    uint64_t fsync_err_cnt = 0;
+    uint64_t mux_err_cnt = 0;
+    uint64_t tmp_cleaned_count = 0;
+    uint32_t last_write_ms = 0;
+    uint32_t max_write_ms = 0;
+    uint32_t active_segment_idx = 0;
+    bool ffmpeg_active = false;
+    bool recording_active = false;
+};
+
+// IDR-aligned in-memory circular pre-record buffer (default 5 seconds).
+// Protects TF/eMMC flash endurance by keeping idle pre-record strictly in RAM.
 class PrerecordRing {
 public:
-    explicit PrerecordRing(int prerecord_seconds = 5);
+    explicit PrerecordRing(int prerecord_seconds = 5, size_t max_packets = 600);
 
     void push(const EncodedPacket& pkt);
     // Returns IDR-aligned snapshot covering recent prerecord_seconds.
+    // Always starts at a video IDR keyframe; returns empty if no IDR exists in buffer.
     std::vector<EncodedPacket> snapshot_idr_aligned() const;
     size_t packet_count() const;
+    void clear();
 
 private:
     uint64_t window_ns_;
+    size_t max_packets_;
     mutable std::mutex mutex_;
     std::deque<EncodedPacket> packets_;
 };
 
-// Power-loss safe async recorder:
-// - Dedicated disk I/O thread fed by bounded queue (drops frames instead of blocking stream).
-// - Fixed-size pre-allocated file pool (posix_fallocate / fallback ftruncate),
-//   strictly NO O_TRUNC on circular reuse to preserve extents & inodes.
-// - fMP4 mode: writes ftyp+moov init segment & immediately fdatasync()s it; masks
-//   stale tail bytes from prior cycles using a trailing ISO BMFF 'free' sentinel box.
-// - MPEG-TS mode: writes PID 0x1FFF Null-Packet guard tail after active write offset.
-// - Parent directory fsync(dir_fd) on segment creation/rotation.
-// - fdatasync(seg_fd) every fdatasync_sec (default 2s) strictly inside I/O thread.
+// Power-loss safe async alarm recorder (Step 2.3):
+// - Maintains an in-memory IDR-aligned pre-record ring (default 5s) with zero idle disk writes.
+// - On alarm trigger, splices pre-record (5s) + post-record (10s) on a dedicated I/O thread
+//   via FFmpeg (libavformat) into fragmented MP4 (fMP4) or MPEG-TS (no hand-rolled muxer).
+// - Bounded non-blocking queue isolates TF/SD card write jitter from the video/RTSP main loop.
+// - Dual fsync durability: write to *.tmp -> close muxer -> fsync(file_fd) -> rename(tmp, final)
+//   -> fsync(parent_dir_fd). Cleans orphaned *.tmp files on startup.
 class AsyncRecorder {
 public:
     using TsMirrorFn = std::function<void(const uint8_t*, size_t)>;
@@ -54,67 +74,98 @@ public:
     explicit AsyncRecorder(const EdgeVisionConfig& cfg, TsMirrorFn mirror_cb = nullptr);
     ~AsyncRecorder();
 
+    AsyncRecorder(const AsyncRecorder&) = delete;
+    AsyncRecorder& operator=(const AsyncRecorder&) = delete;
+
+    // Must be called before start() (or before first alarm) when codec/resolution/extradata
+    // are finalized (e.g., after V4L2/MPP initialization).
+    void set_video_params(VideoCodec codec, int width, int height,
+                          const std::vector<uint8_t>& codec_header);
+
     bool start();
     void stop();
 
-    // Non-blocking enqueue from encoder/stream path. Drops oldest/incoming when full.
+    // Non-blocking ingest from encode path: always updates in-memory PrerecordRing;
+    // enqueues to disk I/O thread only while an alarm recording session is active.
+    // Returns false and increments dropped_frames when bounded disk queue is full.
     bool enqueue_nonblocking(EncodedPacket pkt);
+
+    // Triggers (or extends) an alarm pre-record + post-record session.
+    void on_alarm_trigger(uint64_t event_id, uint64_t trigger_mono_ns);
+
+    // Convenience wrapper compatible with earlier pipeline call sites.
     void trigger_alarm_flush();
+
+    RecorderStats stats() const;
+    std::string last_committed_file() const;
 
     uint32_t queue_depth() const { return queue_depth_.load(std::memory_order_relaxed); }
     uint64_t dropped_frames() const { return dropped_frames_.load(std::memory_order_relaxed); }
-    uint64_t fdatasync_count() const { return fdatasync_count_.load(std::memory_order_relaxed); }
-    uint64_t init_header_sync_count() const { return init_header_sync_count_.load(std::memory_order_relaxed); }
-    uint32_t active_segment_idx() const { return active_segment_idx_.load(std::memory_order_relaxed); }
+    uint64_t file_fsync_count() const { return file_fsync_count_.load(std::memory_order_relaxed); }
     uint64_t dir_fsync_count() const { return dir_fsync_count_.load(std::memory_order_relaxed); }
-    uint64_t active_valid_bytes() const { return active_valid_bytes_.load(std::memory_order_relaxed); }
+    uint64_t fsync_err_cnt() const { return fsync_err_cnt_.load(std::memory_order_relaxed); }
+    uint64_t files_committed() const { return files_committed_.load(std::memory_order_relaxed); }
+    uint32_t active_segment_idx() const { return active_segment_idx_.load(std::memory_order_relaxed); }
     bool is_enabled() const { return enabled_; }
+    bool is_recording() const { return recording_active_.load(std::memory_order_acquire); }
 
 private:
-    bool init_file_pool();
-    bool open_segment(size_t idx);
-    void fsync_parent_dir();
-    void write_ts_headers(int fd, uint64_t* bytes_written);
-    void write_packet_as_ts(int fd, const EncodedPacket& pkt, uint64_t* bytes_written);
-    void write_ts_null_guard(int fd, uint64_t valid_offset);
-    void write_fmp4_init_header(int fd, uint64_t* bytes_written);
-    void write_packet_as_fmp4(int fd, const EncodedPacket& pkt, uint64_t* bytes_written);
-    void write_fmp4_free_tail(int fd, uint64_t valid_offset, bool zero_guard);
-    void sync_active_segment_with_tail();
+    struct MuxSession;
+
+    bool cleanup_stale_tmp_files();
+    bool fsync_file_path(const std::string& path);
+    bool fsync_parent_dir();
+    void enforce_retention_quota();
+
+    bool open_mux_session(MuxSession& sess, uint64_t event_id, uint32_t seq_idx,
+                          const EncodedPacket* first_video_pkt);
+    bool write_mux_packet(MuxSession& sess, const EncodedPacket& pkt);
+    bool finalize_mux_session(MuxSession& sess);
+    void abort_mux_session(MuxSession& sess);
+
     void io_loop();
 
     bool enabled_;
     RecordFormat format_;
     std::string record_dir_;
     int pool_files_;
-    uint64_t file_size_bytes_;
     uint64_t fdatasync_ns_;
     size_t queue_capacity_;
+    uint64_t postrecord_ns_;
     PrerecordRing prerecord_;
     TsMirrorFn mirror_cb_;
 
-    std::vector<std::string> pool_paths_;
-    int active_fd_ = -1;
-    uint64_t active_bytes_written_ = 0;
-    uint32_t fmp4_seq_num_ = 1;
-    uint64_t fmp4_base_decode_time_ = 0;
-    uint8_t ts_cc_video_ = 0;
-    uint8_t ts_cc_audio_ = 0;
+    mutable std::mutex meta_mutex_;
+    VideoCodec codec_ = VideoCodec::H264;
+    int width_ = 1920;
+    int height_ = 1080;
+    int fps_ = 25;
+    std::vector<uint8_t> codec_header_;
+    std::string last_committed_file_;
 
     mutable std::mutex q_mutex_;
     std::condition_variable q_cv_;
     std::deque<EncodedPacket> queue_;
+    bool pending_alarm_ = false;
+    uint64_t pending_alarm_id_ = 0;
+    uint64_t pending_alarm_mono_ns_ = 0;
+    uint64_t auto_alarm_seq_ = 0;
+
     std::atomic<bool> stop_flag_{false};
-    std::atomic<bool> alarm_flush_pending_{false};
+    std::atomic<bool> recording_active_{false};
     std::thread io_thread_;
 
     std::atomic<uint32_t> queue_depth_{0};
     std::atomic<uint64_t> dropped_frames_{0};
-    std::atomic<uint64_t> fdatasync_count_{0};
-    std::atomic<uint64_t> init_header_sync_count_{0};
+    std::atomic<uint64_t> files_committed_{0};
+    std::atomic<uint64_t> file_fsync_count_{0};
     std::atomic<uint64_t> dir_fsync_count_{0};
+    std::atomic<uint64_t> fsync_err_cnt_{0};
+    std::atomic<uint64_t> mux_err_cnt_{0};
+    std::atomic<uint64_t> tmp_cleaned_count_{0};
+    std::atomic<uint32_t> last_write_ms_{0};
+    std::atomic<uint32_t> max_write_ms_{0};
     std::atomic<uint32_t> active_segment_idx_{0};
-    std::atomic<uint64_t> active_valid_bytes_{0};
 };
 
 } // namespace edge_vision

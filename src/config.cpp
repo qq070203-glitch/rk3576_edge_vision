@@ -75,6 +75,9 @@ void EdgeVisionConfig::sanitize() {
     if (record_fdatasync_sec < 1) record_fdatasync_sec = 1;
     if (record_queue_capacity < 4) record_queue_capacity = 4;
     if (prerecord_seconds < 1) prerecord_seconds = 1;
+    if (prerecord_seconds > 30) prerecord_seconds = 30;
+    if (postrecord_seconds < 1) postrecord_seconds = 1;
+    if (postrecord_seconds > 120) postrecord_seconds = 120;
     if (audio_sample_rate < 8000) audio_sample_rate = 8000;
     if (audio_channels < 1) audio_channels = 1;
     if (audio_period_frames < 64) audio_period_frames = 64;
@@ -157,6 +160,7 @@ EdgeVisionConfig EdgeVisionConfig::load_from_file(const std::string& path, bool*
         else if (k == "record_fdatasync_sec") cfg.record_fdatasync_sec = std::stoi(v);
         else if (k == "record_queue_capacity") cfg.record_queue_capacity = static_cast<size_t>(std::stoul(v));
         else if (k == "prerecord_seconds") cfg.prerecord_seconds = std::stoi(v);
+        else if (k == "postrecord_seconds") cfg.postrecord_seconds = std::stoi(v);
         else if (k == "alsa_device") cfg.alsa_device = v;
         else if (k == "audio_sample_rate") cfg.audio_sample_rate = static_cast<uint32_t>(std::stoul(v));
         else if (k == "audio_channels") cfg.audio_channels = static_cast<uint32_t>(std::stoul(v));

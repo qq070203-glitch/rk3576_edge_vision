@@ -85,8 +85,33 @@ if(ENABLE_RGA)
     target_link_libraries(edge_vision_core PUBLIC rga)
 endif()
 if(ENABLE_FFMPEG)
-    target_compile_definitions(edge_vision_core PUBLIC HAVE_FFMPEG)
-    target_link_libraries(edge_vision_core PUBLIC avformat avcodec avutil)
+    set(_SYS_LIB_DIR "/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}")
+    set(_SYS_INC_DIR "/usr/include/${CMAKE_LIBRARY_ARCHITECTURE}")
+    find_path(FFMPEG_INCLUDE_DIR libavformat/avformat.h
+        HINTS "${_SYS_INC_DIR}" /usr/include
+        NO_DEFAULT_PATH
+    )
+    find_library(AVFORMAT_LIB avformat
+        HINTS "${_SYS_LIB_DIR}" /usr/lib
+        NO_DEFAULT_PATH
+    )
+    find_library(AVCODEC_LIB avcodec
+        HINTS "${_SYS_LIB_DIR}" /usr/lib
+        NO_DEFAULT_PATH
+    )
+    find_library(AVUTIL_LIB avutil
+        HINTS "${_SYS_LIB_DIR}" /usr/lib
+        NO_DEFAULT_PATH
+    )
+    if(FFMPEG_INCLUDE_DIR AND AVFORMAT_LIB AND AVCODEC_LIB AND AVUTIL_LIB)
+        message(STATUS "FFmpeg (isolated system libav*): ${AVFORMAT_LIB}; ${AVCODEC_LIB}; ${AVUTIL_LIB}")
+        target_compile_definitions(edge_vision_core PUBLIC HAVE_FFMPEG)
+        target_include_directories(edge_vision_core SYSTEM PUBLIC "${FFMPEG_INCLUDE_DIR}")
+        target_link_libraries(edge_vision_core PUBLIC "${AVFORMAT_LIB}" "${AVCODEC_LIB}" "${AVUTIL_LIB}")
+        set(EDGE_VISION_FFMPEG_RPATH "${_SYS_LIB_DIR}")
+    else()
+        message(STATUS "ENABLE_FFMPEG=ON requested, but system libavformat/libavcodec/libavutil not found; using Stub recorder")
+    endif()
 endif()
 if(ENABLE_ZLM)
     target_compile_definitions(edge_vision_core PUBLIC HAVE_ZLM)
@@ -100,3 +125,16 @@ target_link_libraries(edge_vision PRIVATE edge_vision_core)
 
 add_executable(test_edge_vision_core src/test_core.cpp)
 target_link_libraries(test_edge_vision_core PRIVATE edge_vision_core)
+
+if(EDGE_VISION_FFMPEG_RPATH)
+    # Use DT_RPATH (--disable-new-dtags) so transitive dependencies of libavformat
+    # (libavcodec.so / libavutil.so) resolve to system /usr/lib/<arch> instead of
+    # conflicting /usr/local/lib/<arch>/libavcodec.so.60, while keeping /usr/local/lib for libmk_api.
+    foreach(_tgt edge_vision test_edge_vision_core)
+        set_target_properties(${_tgt} PROPERTIES
+            BUILD_RPATH "${EDGE_VISION_FFMPEG_RPATH};/usr/local/lib"
+            INSTALL_RPATH "${EDGE_VISION_FFMPEG_RPATH};/usr/local/lib"
+        )
+        target_link_options(${_tgt} PRIVATE "-Wl,--disable-new-dtags")
+    endforeach()
+endif()

@@ -66,7 +66,7 @@ struct EdgeVisionConfig {
     int fsm_confirm_frames = 3;
     int fsm_cooldown_sec = 10;
 
-    // Power-loss safe async recorder settings
+    // Power-loss safe async recorder settings (Step 2.3: FFmpeg libavformat + dual fsync)
     RecordFormat record_format = RecordFormat::FMP4;
     std::string record_dir = "./bench_logs/recordings";
     int record_pool_files = 8;
@@ -74,6 +74,7 @@ struct EdgeVisionConfig {
     int record_fdatasync_sec = 2;
     size_t record_queue_capacity = 64;
     int prerecord_seconds = 5;
+    int postrecord_seconds = 10;
 
     // Isolated ALSA USB audio settings
     std::string alsa_device = "default";
@@ -92,6 +93,8 @@ struct EdgeVisionConfig {
 
     // Optional debug/verification elementary stream dump path (--dump-stream)
     std::string dump_stream_path;
+    // Optional deterministic alarm injection at N seconds after start (--trigger-alarm-sec)
+    int trigger_alarm_sec = 0;
 
     static EdgeVisionConfig load_from_file(const std::string& path, bool* ok = nullptr);
     void sanitize();

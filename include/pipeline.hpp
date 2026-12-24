@@ -34,6 +34,7 @@ public:
     RoiControllerStats roi_stats() const {
         return roi_ctrl_ ? roi_ctrl_->stats() : RoiControllerStats{};
     }
+    RecorderStats recorder_stats() const { return recorder_.stats(); }
 
 private:
     void read_proc_stats(uint32_t* rss_kb, uint32_t* open_fds, float* temp_c) const;
