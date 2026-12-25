@@ -35,6 +35,7 @@ int main(int argc, char** argv) {
     int rtsp_port_override = -1;
     int duration_sec = 0;
     bool self_test = false;
+    bool bench_cpu_copy = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -84,6 +85,8 @@ int main(int argc, char** argv) {
             duration_sec = std::atoi(argv[++i]);
         } else if (arg == "--self-test") {
             self_test = true;
+        } else if (arg == "--bench-cpu-copy") {
+            bench_cpu_copy = true;
         } else if (arg == "--help" || arg == "-h") {
             std::printf("Usage: %s [--config path] [--shm name] [--video-dev path|auto|mock] [--codec h264|h265] [--dump-stream path] [--rknn-model path] [--enable-npu|--disable-npu] [--enable-roi|--disable-roi] [--enable-prerecord|--disable-prerecord] [--record-dir dir] [--record-format fmp4|ts] [--trigger-alarm-sec sec] [--rtsp-port port] [--duration sec] [--self-test]\n", argv[0]);
             return 0;
@@ -158,6 +161,11 @@ int main(int argc, char** argv) {
     } else if (rtsp_port_override > 0 && rtsp_port_override <= 65535) {
         cfg.enable_rtsp = true;
         cfg.rtsp_port = static_cast<uint16_t>(rtsp_port_override);
+    }
+
+    if (bench_cpu_copy) {
+        cfg.bench_cpu_copy = true;
+        std::fprintf(stderr, "[bench] WARNING: --bench-cpu-copy enabled (CPU mmap+memcpy into MPP buffer for A/B comparison ONLY)\n");
     }
 
     edge_vision::EdgeVisionPipeline pipeline(cfg);

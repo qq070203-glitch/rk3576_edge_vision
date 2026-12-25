@@ -62,14 +62,18 @@ void RgaPreprocessor::release_dmabuf_dst() {
     dst_h_ = 0;
 }
 
-bool RgaPreprocessor::nv12_dmabuf_to_rgb888_dmabuf(const DmaBufFrame& src,
+bool RgaPreprocessor::nv12_dmabuf_to_rgb888_to_fd(const DmaBufFrame& src, int dst_fd,
+                                                   int dst_w, int dst_h,
                                                    std::string* err_out) const {
 #ifndef HAVE_RK_RGA
     (void)src;
+    (void)dst_fd;
+    (void)dst_w;
+    (void)dst_h;
     set_err(err_out, "built without HAVE_RK_RGA");
     return false;
 #else
-    if (src.dma_fd() < 0 || dst_dmabuf_fd_ < 0 || dst_w_ <= 0 || dst_h_ <= 0) {
+    if (src.dma_fd() < 0 || dst_fd < 0 || dst_w <= 0 || dst_h <= 0) {
         set_err(err_out, "invalid RGA DMA-BUF fd");
         return false;
     }
@@ -78,7 +82,7 @@ bool RgaPreprocessor::nv12_dmabuf_to_rgb888_dmabuf(const DmaBufFrame& src,
         static_cast<int>(src.hor_stride()), static_cast<int>(src.ver_stride()),
         RK_FORMAT_YCbCr_420_SP);
     rga_buffer_t dbuf = wrapbuffer_fd_t(
-        dst_dmabuf_fd_, dst_w_, dst_h_, dst_w_, dst_h_, RK_FORMAT_RGB_888);
+        dst_fd, dst_w, dst_h, dst_w, dst_h, RK_FORMAT_RGB_888);
 
     IM_STATUS st = imresize_t(sbuf, dbuf, 0.0, 0.0, IM_INTERP_DEFAULT, 1);
     if (st != IM_STATUS_SUCCESS) {
@@ -87,6 +91,11 @@ bool RgaPreprocessor::nv12_dmabuf_to_rgb888_dmabuf(const DmaBufFrame& src,
     }
     return true;
 #endif
+}
+
+bool RgaPreprocessor::nv12_dmabuf_to_rgb888_dmabuf(const DmaBufFrame& src,
+                                                   std::string* err_out) const {
+    return nv12_dmabuf_to_rgb888_to_fd(src, dst_dmabuf_fd_, dst_w_, dst_h_, err_out);
 }
 
 bool RgaPreprocessor::is_available(std::string* version_out) {

@@ -4,6 +4,13 @@
 #include <cstdio>
 #include <cstring>
 
+#ifdef HAVE_RK_MPP
+#include <cerrno>
+#include <linux/dma-buf.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#endif
+
 namespace edge_vision {
 
 namespace {
@@ -172,11 +179,15 @@ bool MppEncoder::init(const EdgeVisionConfig& cfg, int width, int height,
     }
 
     ready_ = true;
+    cpu_copy_mode_ = cfg.bench_cpu_copy;
+    stats_ = MppEncoderStats{};
+    stats_.cpu_copy_mode = cpu_copy_mode_;
     std::fprintf(stderr,
-                 "[mpp] initialized %s HW encoder: %dx%d (stride=%ux%u) %ukbps gop=%u hdr=%zuB\n",
+                 "[mpp] initialized %s HW encoder: %dx%d (stride=%ux%u) %ukbps gop=%u hdr=%zuB path=%s\n",
                  codec_ == VideoCodec::H265 ? "H.265" : "H.264",
                  width_, height_, hor_stride_, ver_stride_,
-                 cfg.active_bitrate_kbps, cfg.active_gop, codec_header_.size());
+                 cfg.active_bitrate_kbps, cfg.active_gop, codec_header_.size(),
+                 cpu_copy_mode_ ? "BENCH_CPU_MEMCPY" : "DMA_BUF_ZERO_COPY");
     return true;
 #endif
 }
@@ -185,6 +196,18 @@ void MppEncoder::close() {
     ready_ = false;
     codec_header_.clear();
 #ifdef HAVE_RK_MPP
+    for (auto& ms : mapped_slots_) {
+        if (ms.ptr && ms.ptr != MAP_FAILED) {
+            ::munmap(ms.ptr, ms.len);
+        }
+    }
+    mapped_slots_.clear();
+    if (cpu_copy_buf_) {
+        mpp_buffer_put(cpu_copy_buf_);
+        cpu_copy_buf_ = nullptr;
+        cpu_copy_buf_size_ = 0;
+    }
+    cpu_copy_mode_ = false;
     if (cfg_) {
         mpp_enc_cfg_deinit(cfg_);
         cfg_ = nullptr;
@@ -303,24 +326,88 @@ bool MppEncoder::encode_dmabuf(const DmaBufFrame& frame, bool force_idr,
         return false;
     }
 
-    MppBufferInfo info{};
-    info.type = MPP_BUFFER_TYPE_EXT_DMA;
-    info.fd = frame.dma_fd();
-    info.size = frame.byte_size();
-    info.index = static_cast<int>(frame.slot_id());
-
     MppBuffer mpp_buf = nullptr;
-    MPP_RET ret = mpp_buffer_import(&mpp_buf, &info);
-    if (ret != MPP_OK || !mpp_buf) {
-        ++stats_.encode_errors;
-        set_err(err_out, "mpp_buffer_import(EXT_DMA) failed: " + std::to_string(ret));
-        return false;
+    bool release_mpp_buf_after_put = false;
+    MPP_RET ret = MPP_OK;
+    if (cpu_copy_mode_) {
+        // Explicit A/B benchmark path: DMA-BUF mmap + DMA_BUF_IOCTL_SYNC + single CPU memcpy into MPP buffer.
+        const size_t fsize = frame.byte_size();
+        if (!cpu_copy_buf_ || cpu_copy_buf_size_ < fsize) {
+            if (cpu_copy_buf_) {
+                mpp_buffer_put(cpu_copy_buf_);
+                cpu_copy_buf_ = nullptr;
+                cpu_copy_buf_size_ = 0;
+            }
+            ret = mpp_buffer_get(nullptr, &cpu_copy_buf_, fsize);
+            if (ret != MPP_OK || !cpu_copy_buf_) {
+                ++stats_.encode_errors;
+                set_err(err_out, "mpp_buffer_get(cpu_copy) failed: " + std::to_string(ret));
+                return false;
+            }
+            cpu_copy_buf_size_ = fsize;
+        }
+        const size_t slot = static_cast<size_t>(frame.slot_id());
+        if (slot >= mapped_slots_.size()) {
+            mapped_slots_.resize(slot + 1U);
+        }
+        auto& ms = mapped_slots_[slot];
+        if (!ms.ptr || ms.fd != frame.dma_fd() || ms.len != fsize) {
+            if (ms.ptr && ms.ptr != MAP_FAILED) {
+                ::munmap(ms.ptr, ms.len);
+            }
+            void* p = ::mmap(nullptr, fsize, PROT_READ, MAP_SHARED, frame.dma_fd(), 0);
+            if (p == MAP_FAILED) {
+                ms = MappedSlot{};
+                ++stats_.encode_errors;
+                set_err(err_out, std::string("mmap(dma_fd) failed: ") + std::strerror(errno));
+                return false;
+            }
+            ms.fd = frame.dma_fd();
+            ms.len = fsize;
+            ms.ptr = p;
+        }
+        struct dma_buf_sync sync_start {};
+        sync_start.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ;
+        if (::ioctl(frame.dma_fd(), DMA_BUF_IOCTL_SYNC, &sync_start) < 0 && stats_.cpu_copy_frames == 0) {
+            std::fprintf(stderr, "[mpp] WARN: DMA_BUF_IOCTL_SYNC(START) failed: %s\n", std::strerror(errno));
+        }
+        void* dst_ptr = mpp_buffer_get_ptr(cpu_copy_buf_);
+        if (!dst_ptr) {
+            struct dma_buf_sync sync_end {};
+            sync_end.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+            (void)::ioctl(frame.dma_fd(), DMA_BUF_IOCTL_SYNC, &sync_end);
+            ++stats_.encode_errors;
+            set_err(err_out, "mpp_buffer_get_ptr(cpu_copy) returned null");
+            return false;
+        }
+        std::memcpy(dst_ptr, ms.ptr, fsize);
+        struct dma_buf_sync sync_end {};
+        sync_end.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+        (void)::ioctl(frame.dma_fd(), DMA_BUF_IOCTL_SYNC, &sync_end);
+        ++stats_.cpu_copy_frames;
+        stats_.cpu_copy_bytes += fsize;
+        mpp_buf = cpu_copy_buf_;
+        release_mpp_buf_after_put = false; // Owned by MppEncoder::cpu_copy_buf_
+    } else {
+        MppBufferInfo info{};
+        info.type = MPP_BUFFER_TYPE_EXT_DMA;
+        info.fd = frame.dma_fd();
+        info.size = frame.byte_size();
+        info.index = static_cast<int>(frame.slot_id());
+
+        ret = mpp_buffer_import(&mpp_buf, &info);
+        if (ret != MPP_OK || !mpp_buf) {
+            ++stats_.encode_errors;
+            set_err(err_out, "mpp_buffer_import(EXT_DMA) failed: " + std::to_string(ret));
+            return false;
+        }
+        release_mpp_buf_after_put = true;
     }
 
     MppFrame mpp_frame = nullptr;
     ret = mpp_frame_init(&mpp_frame);
     if (ret != MPP_OK || !mpp_frame) {
-        mpp_buffer_put(mpp_buf);
+        if (release_mpp_buf_after_put) mpp_buffer_put(mpp_buf);
         ++stats_.encode_errors;
         set_err(err_out, "mpp_frame_init failed: " + std::to_string(ret));
         return false;
@@ -352,7 +439,7 @@ bool MppEncoder::encode_dmabuf(const DmaBufFrame& frame, bool force_idr,
 
     ret = mpi_->encode_put_frame(ctx_, mpp_frame);
     mpp_frame_deinit(&mpp_frame);
-    mpp_buffer_put(mpp_buf);
+    if (release_mpp_buf_after_put) mpp_buffer_put(mpp_buf);
     if (ret != MPP_OK) {
         ++stats_.encode_errors;
         set_err(err_out, "encode_put_frame failed: " + std::to_string(ret));

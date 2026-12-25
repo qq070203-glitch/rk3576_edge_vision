@@ -114,6 +114,8 @@ struct EdgeVisionConfig {
     int trigger_alarm_sec = 0;
     // Optional A/V sync telemetry CSV output path (--av-sync-csv)
     std::string av_sync_csv_path;
+    // Explicit opt-in A/B benchmark flag: force CPU mmap+memcpy into MPP buffer (default false = zero-copy EXT_DMA).
+    bool bench_cpu_copy = false;
 
     static EdgeVisionConfig load_from_file(const std::string& path, bool* ok = nullptr);
     void sanitize();
