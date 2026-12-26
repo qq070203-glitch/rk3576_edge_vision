@@ -331,9 +331,13 @@ def chart_stage1_soak30m() -> Path:
     fd_ys = [168 + ph + 16 + 48 + (ph - 82) * (1.0 - (f - fd_lo) / (fd_hi - fd_lo)) for f in fds]
     out.append(f'<polyline fill="none" stroke="{C_SKY}" stroke-width="1.7" stroke-dasharray="5,3" points="{polyline_points(xs, fd_ys)}"/>')
     rx = 32 + pw - 16
-    for fv in (45, 50, 55):
+    for fv in (45, 55):
         yy = 168 + ph + 16 + 48 + (ph - 82) * (1.0 - (fv - fd_lo) / (fd_hi - fd_lo))
-        out.append(f'<text x="{rx-4:.1f}" y="{yy-3:.1f}" text-anchor="end" font-family="{MONO}" font-size="9.5" fill="{C_SKY}">{fv} FDs</text>')
+        out.append(f'<text x="{rx-4:.1f}" y="{yy-4:.1f}" text-anchor="end" font-family="{MONO}" font-size="9.5" fill="{C_SKY}">{fv} FDs</text>')
+    # Label 50 FDs clearly in the open upper-left/mid area with white pill backdrop
+    yy50 = 168 + ph + 16 + 48 + (ph - 82) * (1.0 - (50.0 - fd_lo) / (fd_hi - fd_lo))
+    out.append(f'<rect x="{rx-48:.1f}" y="{yy50+5:.1f}" width="44" height="13" rx="3" fill="#ffffff" fill-opacity="0.92"/>')
+    out.append(f'<text x="{rx-5:.1f}" y="{yy50+14.5:.1f}" text-anchor="end" font-family="{MONO}" font-size="9.3" font-weight="600" fill="{C_SKY}">50 FDs</text>')
 
     # P4: CPU & SoC Temp
     ylo, yhi, yt = nice_bounds(20, 42, 0.04)
@@ -549,7 +553,10 @@ def chart_stage4_hotplug_and_avsync() -> Path:
     )
     out.append(f'<polyline fill="none" stroke="{C_VIOLET}" stroke-width="2.0" points="{polyline_points([mx(t,0,av_tmax) for t in av_t], [my(v) for v in drift])}"/>')
     out.append(f'<line x1="{32+54:.1f}" y1="{my(-30.84):.1f}" x2="{32+pw-16:.1f}" y2="{my(-30.84):.1f}" stroke="{C_TEAL}" stroke-width="1.1" stroke-dasharray="4,3"/>')
-    out.append(f'<text x="{32+pw-20:.1f}" y="{my(-30.84)-6:.1f}" text-anchor="end" font-family="{MONO}" font-size="9.5" fill="{C_TEAL}">steady -30.8 ppm</text>')
+    # Place steady label with white pill backdrop cleanly BELOW the oscillating trace
+    ly_st = my(-30.84) + 18
+    out.append(f'<rect x="{32+pw-132:.1f}" y="{ly_st-10:.1f}" width="112" height="14" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#99f6e4" stroke-width="0.6"/>')
+    out.append(f'<text x="{32+pw-76:.1f}" y="{ly_st+0.5:.1f}" text-anchor="middle" font-family="{MONO}" font-size="9.2" font-weight="600" fill="{C_TEAL}">steady -30.8 ppm</text>')
 
     # P4: Pre-record fMP4 splice stability
     sp_t = [float(r["elapsed_s"]) for r in sp]

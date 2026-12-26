@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="450" viewBox="0 0 1140 450" role="img" aria-label="rk3576_edge_vision Architecture">
+  <defs>
+    <marker id="arr-b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arr-v" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#7c3aed"/>
+    </marker>
+    <marker id="arr-t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#0d9488"/>
+    </marker>
+    <marker id="arr-o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#ea580c"/>
+    </marker>
+    <marker id="arr-s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#475569"/>
+    </marker>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="1139" height="449" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="0" y="0" width="1140" height="6" rx="12" fill="#2563eb"/>
+  <rect x="0" y="3" width="1140" height="3" fill="#2563eb"/>
+
+  <text x="32" y="37" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="18.5" font-weight="700" fill="#0f172a">rk3576_edge_vision · End-to-End Zero-Copy Architecture</text>
+  <text x="32" y="57" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="12" fill="#475569">Four decoupled swimlanes: raw frames stay on DMA-BUF fd; slow AI / TF-card writes / USB audio faults never block the video hot path</text>
+  <rect x="942" y="20" width="166" height="28" rx="14" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="1025" y="38.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="11.2" font-weight="600" fill="#2563eb">0 Full-Frame memcpy</text>
+  <line x1="32" y1="70" x2="1108" y2="70" stroke="#e2e8f0"/>
+
+  <!-- Swimlane 1: Video Zero-Copy Hot Path -->
+  <rect x="28" y="84" width="1084" height="90" rx="8" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1"/>
+  <text x="42" y="102" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.5" font-weight="700" fill="#1d4ed8">1. ZERO-COPY VIDEO HOT PATH  (DMA-BUF fd end-to-end)</text>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" text-anchor="middle">
+    <rect x="44" y="112" width="180" height="50" rx="7" fill="#ffffff" stroke="#2563eb" stroke-width="1.6"/>
+    <text x="134" y="133" font-size="12" font-weight="700" fill="#0f172a">V4L2 MPLANE</text>
+    <text x="134" y="150" font-size="10" fill="#475569">1080p NV12 · 30 FPS · EXPBUF</text>
+
+    <rect x="260" y="112" width="186" height="50" rx="7" fill="#ffffff" stroke="#2563eb" stroke-width="1.6"/>
+    <text x="353" y="133" font-size="12" font-weight="700" fill="#0f172a">DmaBufFrame Pool</text>
+    <text x="353" y="150" font-size="10" fill="#475569">RAII + Atomic Refcount → QBUF</text>
+
+    <rect x="482" y="112" width="166" height="50" rx="7" fill="#ffffff" stroke="#2563eb" stroke-width="1.6"/>
+    <text x="565" y="133" font-size="12" font-weight="700" fill="#0f172a">RK RGA (fd → fd)</text>
+    <text x="565" y="150" font-size="10" fill="#475569">1-Slot CaptureMailbox</text>
+
+    <rect x="684" y="112" width="190" height="50" rx="7" fill="#ffffff" stroke="#2563eb" stroke-width="1.6"/>
+    <text x="779" y="133" font-size="12" font-weight="700" fill="#0f172a">RK MPP HW Encoder</text>
+    <text x="779" y="150" font-size="10" fill="#475569">H.264/H.265 · EXT_DMA · CBR</text>
+
+    <rect x="910" y="112" width="184" height="50" rx="7" fill="#ffffff" stroke="#2563eb" stroke-width="1.6"/>
+    <text x="1002" y="133" font-size="12" font-weight="700" fill="#0f172a">ZLMediaKit RTSP</text>
+    <text x="1002" y="150" font-size="10" fill="#475569">libmk_api.so · :8554/live/cam0</text>
+  </g>
+  <line x1="224" y1="137" x2="258" y2="137" stroke="#2563eb" stroke-width="2" marker-end="url(#arr-b)"/>
+  <line x1="446" y1="137" x2="480" y2="137" stroke="#2563eb" stroke-width="2" marker-end="url(#arr-b)"/>
+  <line x1="648" y1="137" x2="682" y2="137" stroke="#2563eb" stroke-width="2" marker-end="url(#arr-b)"/>
+  <line x1="874" y1="137" x2="908" y2="137" stroke="#2563eb" stroke-width="2" marker-end="url(#arr-b)"/>
+
+  <!-- Swimlane 2: Async AI & Dynamic ROI -->
+  <rect x="28" y="186" width="1084" height="82" rx="8" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1"/>
+  <text x="42" y="204" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.5" font-weight="700" fill="#6d28d9">2. ASYNC AI &amp; DYNAMIC ROI FEEDBACK  (Single-slot overwrite · never stalls video)</text>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" text-anchor="middle">
+    <rect x="260" y="212" width="218" height="46" rx="7" fill="#ffffff" stroke="#7c3aed" stroke-width="1.5"/>
+    <text x="369" y="232" font-size="11.8" font-weight="700" fill="#0f172a">Dual-Core RKNN INT8</text>
+    <text x="369" y="248" font-size="9.8" fill="#475569">rknn_create_mem · zc_io_mem=1 (50/50)</text>
+
+    <rect x="514" y="212" width="154" height="46" rx="7" fill="#ffffff" stroke="#7c3aed" stroke-width="1.5"/>
+    <text x="591" y="232" font-size="11.8" font-weight="700" fill="#0f172a">ByteTrack-cpp</text>
+    <text x="591" y="248" font-size="9.8" fill="#475569">MIT · Stable Track IDs</text>
+
+    <rect x="704" y="212" width="170" height="46" rx="7" fill="#ffffff" stroke="#7c3aed" stroke-width="1.5"/>
+    <text x="789" y="232" font-size="11.8" font-weight="700" fill="#0f172a">RoiController</text>
+    <text x="789" y="248" font-size="9.8" fill="#475569">Clip · Deadband · 500ms Clear</text>
+  </g>
+  <line x1="353" y1="162" x2="353" y2="210" stroke="#7c3aed" stroke-width="1.7" stroke-dasharray="4,3" marker-end="url(#arr-v)"/>
+  <text x="346" y="182" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="9.2" font-weight="600" fill="#7c3aed">fd ref</text>
+  <line x1="478" y1="235" x2="512" y2="235" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#arr-v)"/>
+  <line x1="668" y1="235" x2="702" y2="235" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#arr-v)"/>
+  <line x1="789" y1="212" x2="789" y2="164" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#arr-v)"/>
+  <text x="796" y="182" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="9.2" font-weight="600" fill="#7c3aed">ROI QP</text>
+
+  <!-- Swimlane 3: Audio & Power-Safe Pre-Record -->
+  <rect x="28" y="280" width="700" height="122" rx="8" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1"/>
+  <text x="42" y="298" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.5" font-weight="700" fill="#0f766e">3. AUDIO PIPELINE &amp; POWER-SAFE PRE-RECORD  (XRUN / Hotplug / Dual-fsync)</text>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" text-anchor="middle">
+    <rect x="44" y="308" width="166" height="44" rx="7" fill="#ffffff" stroke="#0d9488" stroke-width="1.5"/>
+    <text x="127" y="327" font-size="11.5" font-weight="700" fill="#0f172a">ALSA Capture</text>
+    <text x="127" y="343" font-size="9.5" fill="#475569">Dynamic Name · XRUN · Hotplug</text>
+
+    <rect x="236" y="308" width="172" height="44" rx="7" fill="#ffffff" stroke="#0d9488" stroke-width="1.5"/>
+    <text x="322" y="327" font-size="11.5" font-weight="700" fill="#0f172a">AvSyncController</text>
+    <text x="322" y="343" font-size="9.5" fill="#475569">OLS Drift Comp (&lt; 40 ms)</text>
+
+    <rect x="434" y="308" width="128" height="44" rx="7" fill="#ffffff" stroke="#0d9488" stroke-width="1.5"/>
+    <text x="498" y="327" font-size="11.5" font-weight="700" fill="#0f172a">5s IDR Ring</text>
+    <text x="498" y="343" font-size="9.5" fill="#475569">+10s Post-Trigger</text>
+
+    <rect x="586" y="308" width="128" height="44" rx="7" fill="#ffffff" stroke="#0d9488" stroke-width="1.5"/>
+    <text x="650" y="327" font-size="11.5" font-weight="700" fill="#0f172a">AsyncRecorder</text>
+    <text x="650" y="343" font-size="9.5" fill="#475569">FFmpeg fMP4 / TS</text>
+
+    <rect x="44" y="362" width="364" height="28" rx="6" fill="#ffffff" stroke="#99f6e4" stroke-width="1.1" stroke-dasharray="4,2.5"/>
+    <text x="226" y="380" font-size="10" fill="#0f766e">Standalone AudioJitterBuffer (UDP sim · 16-bit seq + Adaptive PLC, decoupled from ZLM RTP)</text>
+
+    <rect x="434" y="362" width="280" height="28" rx="6" fill="#dcfce7" stroke="#86efac" stroke-width="1"/>
+    <text x="574" y="380" font-size="10" font-weight="600" fill="#15803d">*.tmp → fsync() → rename() → dir fsync()  (20/20)</text>
+  </g>
+  <line x1="210" y1="330" x2="234" y2="330" stroke="#0d9488" stroke-width="1.7" marker-end="url(#arr-t)"/>
+  <line x1="408" y1="330" x2="432" y2="330" stroke="#0d9488" stroke-width="1.7" marker-end="url(#arr-t)"/>
+  <line x1="562" y1="330" x2="584" y2="330" stroke="#0d9488" stroke-width="1.7" marker-end="url(#arr-t)"/>
+
+  <!-- Control Plane Bridge (Companion Repo) -->
+  <rect x="744" y="280" width="368" height="122" rx="8" fill="#fff7ed" stroke="#fed7aa" stroke-width="1"/>
+  <text x="758" y="298" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.5" font-weight="700" fill="#c2410c">4. CONTROL-PLANE LINK  (Companion: rk3576_ipc_ota)</text>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" text-anchor="middle">
+    <rect x="760" y="310" width="160" height="76" rx="7" fill="#ffffff" stroke="#ea580c" stroke-width="1.5"/>
+    <text x="840" y="334" font-size="11.5" font-weight="700" fill="#0f172a">libipc_bus.so</text>
+    <text x="840" y="350" font-size="9.6" fill="#475569">SHM ABI v2.0 (91,456 B)</text>
+    <text x="840" y="365" font-size="9.6" fill="#475569">Seqlock + IEEE CRC32</text>
+    <text x="840" y="379" font-size="9.2" fill="#ea580c">1 Hz Telemetry</text>
+
+    <rect x="940" y="310" width="156" height="76" rx="7" fill="#ffffff" stroke="#ea580c" stroke-width="1.5"/>
+    <text x="1018" y="334" font-size="11.5" font-weight="700" fill="#0f172a">edge_daemon</text>
+    <text x="1018" y="350" font-size="9.6" fill="#475569">epoll + signalfd</text>
+    <text x="1018" y="365" font-size="9.6" fill="#475569">/dev/watchdog (22s)</text>
+    <text x="1018" y="379" font-size="9.2" fill="#ea580c">5s Hang · 30s OTA</text>
+  </g>
+  <line x1="920" y1="348" x2="938" y2="348" stroke="#ea580c" stroke-width="1.8" marker-end="url(#arr-o)"/>
+  <line x1="882" y1="162" x2="882" y2="308" stroke="#475569" stroke-width="1.3" stroke-dasharray="4,3" marker-end="url(#arr-s)"/>
+  <text x="888" y="274" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="9" font-weight="600" fill="#475569">FPS/P99/XRUN</text>
+
+  <!-- Footer -->
+  <line x1="32" y1="416" x2="1108" y2="416" stroke="#e2e8f0"/>
+  <text x="32" y="434" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10" fill="#64748b">Solid arrows = hot/data path · Dashed arrows = non-blocking ref/telemetry/feedback · Outer libs: ZLMediaKit, FFmpeg, ByteTrack-cpp (MIT), ALSA, Eigen3</text>
+  <text x="1108" y="434" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">ABI v2.0 (0x00020000U)</text>
+</svg>
