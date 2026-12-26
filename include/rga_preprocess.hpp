@@ -30,6 +30,11 @@ public:
     void release_dmabuf_dst();
     int dst_dmabuf_fd() const { return dst_dmabuf_fd_; }
 
+    // Pure zero-copy fd-to-fd hardware NV12 DMA-BUF -> caller-owned RGB888 DMA-BUF fd (e.g. rknn_tensor_mem->fd).
+    bool nv12_dmabuf_to_rgb888_to_fd(const DmaBufFrame& src, int dst_fd,
+                                      int dst_w, int dst_h,
+                                      std::string* err_out = nullptr) const;
+
     // Pure zero-copy fd-to-fd hardware NV12 DMA-BUF -> RGB888 DMA-BUF resize/convert.
     bool nv12_dmabuf_to_rgb888_dmabuf(const DmaBufFrame& src,
                                       std::string* err_out = nullptr) const;

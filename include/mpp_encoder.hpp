@@ -30,6 +30,9 @@ struct MppEncoderStats {
     uint64_t bytes_out = 0;
     uint64_t rc_updates = 0;
     uint64_t roi_updates = 0;
+    uint64_t cpu_copy_frames = 0;
+    uint64_t cpu_copy_bytes = 0;
+    bool cpu_copy_mode = false;
 };
 
 // Zero-copy RK3576 MPP hardware video encoder (H.264 / H.265).
@@ -76,9 +79,18 @@ private:
     MppEncoderStats stats_{};
 
 #ifdef HAVE_RK_MPP
+    struct MappedSlot {
+        int fd = -1;
+        size_t len = 0;
+        void* ptr = nullptr;
+    };
     MppCtx ctx_ = nullptr;
     MppApi* mpi_ = nullptr;
     MppEncCfg cfg_ = nullptr;
+    MppBuffer cpu_copy_buf_ = nullptr;
+    size_t cpu_copy_buf_size_ = 0;
+    std::vector<MappedSlot> mapped_slots_;
+    bool cpu_copy_mode_ = false;
     std::vector<MppEncROIRegion> roi_storage_;
     MppEncROICfg roi_cfg_{};
     bool has_roi_update_ = false;

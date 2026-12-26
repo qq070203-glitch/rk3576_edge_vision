@@ -376,36 +376,44 @@ bool NpuWorker::init_hw_contexts() {
             rknn_query(cc->ctx, RKNN_QUERY_OUTPUT_ATTR, &cc->out_attrs[o], sizeof(cc->out_attrs[o]));
         }
 
-        // Allocate per-core RGA DMA-BUF dst (model_w x model_h RGB888) and bind zero-copy to RKNN.
-        std::string rga_err;
-        if (RgaPreprocessor::is_available() &&
-            cc->rga.init_dmabuf_dst(cc->model_w, cc->model_h, cc->model_c, &rga_err)) {
-            cc->rga_dmabuf_ready = true;
-            uint32_t expected_bytes = static_cast<uint32_t>(cc->model_w * cc->model_h * cc->model_c);
+        // Allocate NPU-coherent input DMA-BUF via rknn_create_mem() and feed in_mem->fd
+        // directly to RGA (eliminates rknn_create_mem_from_fd -4 / RKNN_ERR_MALLOC_FAIL and
+        // avoids the 1.2 MB/frame CPU rknn_inputs_set fallback).
+        if (RgaPreprocessor::is_available()) {
+            const uint32_t expected_bytes =
+                static_cast<uint32_t>(cc->model_w * cc->model_h * cc->model_c);
+            const uint32_t alloc_bytes =
+                std::max(expected_bytes, cc->in_attr.size_with_stride);
             cc->in_attr.type = RKNN_TENSOR_UINT8;
             cc->in_attr.fmt = RKNN_TENSOR_NHWC;
             cc->in_attr.pass_through = 0;
-            cc->in_mem = rknn_create_mem_from_fd(
-                cc->ctx, cc->rga.dst_dmabuf_fd(), nullptr, expected_bytes, 0);
-            if (cc->in_mem) {
+            cc->in_mem = rknn_create_mem(cc->ctx, alloc_bytes);
+            if (cc->in_mem && cc->in_mem->fd >= 0) {
                 int io_rc = rknn_set_io_mem(cc->ctx, cc->in_mem, &cc->in_attr);
                 if (io_rc == RKNN_SUCC) {
                     cc->use_io_mem = true;
+                    cc->rga_dmabuf_ready = true;
+                    std::fprintf(stderr,
+                                 "[rknn] core %d zero-copy RGA fd -> RKNN io_mem active (fd=%d bytes=%u)\n",
+                                 i, cc->in_mem->fd, alloc_bytes);
                 } else {
-                    std::fprintf(stderr, "[rknn] WARN: core %d rknn_set_io_mem failed (ret=%d); using rknn_inputs_set fallback\n",
+                    std::fprintf(stderr,
+                                 "[rknn] WARN: core %d rknn_set_io_mem failed (ret=%d); using rknn_inputs_set fallback\n",
                                  i, io_rc);
                     rknn_destroy_mem(cc->ctx, cc->in_mem);
                     cc->in_mem = nullptr;
-                    cc->rga.release_dmabuf_dst();
-                    cc->rga_dmabuf_ready = false;
                 }
             } else {
-                cc->rga.release_dmabuf_dst();
-                cc->rga_dmabuf_ready = false;
+                std::fprintf(stderr,
+                             "[rknn] WARN: core %d rknn_create_mem(%u) failed; using rknn_inputs_set fallback\n",
+                             i, alloc_bytes);
+                if (cc->in_mem) {
+                    rknn_destroy_mem(cc->ctx, cc->in_mem);
+                    cc->in_mem = nullptr;
+                }
             }
         } else {
-            std::fprintf(stderr, "[rknn] WARN: core %d RGA DMA-BUF dst unavailable (%s)\n",
-                         i, rga_err.c_str());
+            std::fprintf(stderr, "[rknn] WARN: core %d RGA unavailable; using rknn_inputs_set fallback\n", i);
         }
 
         if (i == 0) {
@@ -558,10 +566,10 @@ std::vector<DetectionBox> NpuWorker::run_hw_infer(CoreContext& core, const DmaBu
     if (ok_out) *ok_out = false;
     if (!core.ctx_valid) return {};
 
-    // 1. Hardware RGA NV12 DMA-BUF -> RGB888 (either fd->fd zero-copy or CPU fallback)
+    // 1. Hardware RGA NV12 DMA-BUF -> RGB888 (either fd->fd zero-copy into rknn_tensor_mem or CPU fallback)
     std::string rga_err;
-    if (core.use_io_mem && core.rga_dmabuf_ready && frame.dma_fd() >= 0) {
-        if (!core.rga.nv12_dmabuf_to_rgb888_dmabuf(frame, &rga_err)) {
+    if (core.use_io_mem && core.in_mem && core.in_mem->fd >= 0 && frame.dma_fd() >= 0) {
+        if (!core.rga.nv12_dmabuf_to_rgb888_to_fd(frame, core.in_mem->fd, core.model_w, core.model_h, &rga_err)) {
             return {};
         }
     } else {

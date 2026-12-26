@@ -35,6 +35,10 @@ struct ScenarioResult {
     uint64_t underruns = 0;
     uint64_t plc_frames = 0;
     uint64_t silence_frames = 0;
+    uint64_t active_popped = 0;
+    uint64_t active_plc_frames = 0;
+    uint64_t active_silence_frames = 0;
+    double active_stall_rate_pct = 0.0;
     uint64_t pts_regressions = 0;
     uint64_t reallocs = 0;
     size_t final_target_depth = 0;
@@ -102,6 +106,10 @@ ScenarioResult run_scenario(const std::string& name,
     double max_pts_dev_ms = 0.0;
     uint64_t depth_sum = 0;
     uint64_t depth_samples = 0;
+    // Track per-tick flags to measure steady-state [first_real_pkt, last_real_pkt]
+    // excluding initial prebuffer warmup and post-EOS tail-drain silence.
+    std::vector<uint8_t> frame_kind; // 0=real, 1=plc, 2=silence
+    frame_kind.reserve(total_sent + cfg.max_depth_frames + 8U);
 
     while (playout_clock <= end_clock) {
         while (idx < trace.size() && trace[idx].arrival_ns <= playout_clock) {
@@ -124,8 +132,26 @@ ScenarioResult run_scenario(const std::string& name,
             const AudioJitterStats cur = jb.stats();
             depth_sum += cur.target_depth_frames;
             ++depth_samples;
+            frame_kind.push_back(out.is_concealed ? (out.is_silence ? 2U : 1U) : 0U);
         }
         playout_clock += kFrameNs;
+    }
+
+    size_t first_real = frame_kind.size();
+    size_t last_real = 0;
+    for (size_t i = 0; i < frame_kind.size(); ++i) {
+        if (frame_kind[i] == 0U) {
+            if (first_real == frame_kind.size()) first_real = i;
+            last_real = i;
+        }
+    }
+    uint64_t active_popped = 0, active_plc = 0, active_sil = 0;
+    if (first_real < frame_kind.size() && last_real >= first_real) {
+        for (size_t i = first_real; i <= last_real; ++i) {
+            ++active_popped;
+            if (frame_kind[i] == 1U) ++active_plc;
+            else if (frame_kind[i] == 2U) ++active_sil;
+        }
     }
 
     const AudioJitterStats st = jb.stats();
@@ -140,6 +166,13 @@ ScenarioResult run_scenario(const std::string& name,
     res.underruns = st.underrun_events;
     res.plc_frames = st.plc_frames;
     res.silence_frames = st.silence_frames;
+    res.active_popped = active_popped;
+    res.active_plc_frames = active_plc;
+    res.active_silence_frames = active_sil;
+    res.active_stall_rate_pct = (active_popped > 0ULL)
+                                    ? (static_cast<double>(active_sil) * 100.0 /
+                                       static_cast<double>(active_popped))
+                                    : 0.0;
     res.pts_regressions = st.pts_regressions;
     res.reallocs = st.pcm_buffer_reallocs;
     res.final_target_depth = st.target_depth_frames;
@@ -190,7 +223,8 @@ int main(int argc, char** argv) {
         csv.open(csv_path);
         if (csv.is_open()) {
             csv << "scope,scenario,mode,sent,popped,reordered,late,lost,underruns,plc_frames,"
-                   "silence_frames,stall_rate_pct,jitter_ms,loss_pct,out_pts_jitter_ms,"
+                   "silence_frames,stall_rate_pct,active_popped,active_plc_frames,active_silence_frames,"
+                   "active_stall_rate_pct,jitter_ms,loss_pct,out_pts_jitter_ms,"
                    "avg_buf_delay_ms,final_target_depth,pts_regressions,reallocs\n";
         }
     }
@@ -221,7 +255,7 @@ int main(int argc, char** argv) {
                 cfg.reorder_window_frames = 16;
             }
             const ScenarioResult r = run_scenario(sp.name, m == 0 ? "fixed_2f" : "adaptive", cfg, trace, frames);
-            std::printf("  %-26s %-8s popped=%lu reord=%lu late=%lu lost=%lu plc=%lu sil=%lu stall=%.2f%% jit=%.2fms loss=%.2f%% out_jit=%.3fms avg_dly=%.1fms target=%zu pts_reg=%lu realloc=%lu\n",
+            std::printf("  %-26s %-8s popped=%lu reord=%lu late=%lu lost=%lu plc=%lu sil=%lu stall=%.2f%% active_sil=%lu(%.2f%%) jit=%.2fms loss=%.2f%% out_jit=%.3fms avg_dly=%.1fms target=%zu pts_reg=%lu realloc=%lu\n",
                         r.name.c_str(), r.mode.c_str(),
                         static_cast<unsigned long>(r.popped),
                         static_cast<unsigned long>(r.reordered),
@@ -230,6 +264,8 @@ int main(int argc, char** argv) {
                         static_cast<unsigned long>(r.plc_frames),
                         static_cast<unsigned long>(r.silence_frames),
                         r.stall_rate_pct,
+                        static_cast<unsigned long>(r.active_silence_frames),
+                        r.active_stall_rate_pct,
                         r.jitter_ms,
                         r.loss_pct,
                         r.out_pts_jitter_ms,
@@ -241,7 +277,9 @@ int main(int argc, char** argv) {
                 csv << "link_buffer_sim," << r.name << "," << r.mode << "," << r.total_sent << ","
                     << r.popped << "," << r.reordered << "," << r.late << "," << r.lost << ","
                     << r.underruns << "," << r.plc_frames << "," << r.silence_frames << ","
-                    << r.stall_rate_pct << "," << r.jitter_ms << "," << r.loss_pct << ","
+                    << r.stall_rate_pct << "," << r.active_popped << "," << r.active_plc_frames << ","
+                    << r.active_silence_frames << "," << r.active_stall_rate_pct << ","
+                    << r.jitter_ms << "," << r.loss_pct << ","
                     << r.out_pts_jitter_ms << "," << r.avg_buf_delay_ms << ","
                     << r.final_target_depth << "," << r.pts_regressions << "," << r.reallocs << "\n";
             }
