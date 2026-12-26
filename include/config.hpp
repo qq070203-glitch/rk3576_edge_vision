@@ -42,8 +42,8 @@ struct EdgeVisionConfig {
     bool avbr_enable = false;          // Forced false on RK3576 VEPU510
     bool intra_refresh_enable = false; // Forced false on RK3576 VEPU510
 
-    // Dual-core RKNN INT8 async pool settings (Step 2.1)
-    std::string rknn_model_path = "/home/pi/models/yolov8n-rk3576-i8/yolov8n.rknn";
+    // Dual-core RKNN INT8 async pool settings (Step 2.1; override via --rknn-model or RKNN_MODEL_PATH)
+    std::string rknn_model_path = "models/yolov8n.rknn";
     int rknn_num_cores = 2; // RK3576 has 2 NPU cores (Core 0 + Core 1)
     float rknn_conf_thresh = 0.25f;
     float rknn_nms_thresh = 0.45f;

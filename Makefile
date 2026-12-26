@@ -1,43 +1,37 @@
-CXX      ?= g++
-CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -Werror -Iinclude -DHAVE_ALSA
-LDFLAGS  ?= -pthread -lrt -lasound
+CMAKE      ?= cmake
+BUILD_DIR  ?= build
+ASAN_DIR   ?= build_asan
+TSAN_DIR   ?= build_tsan
+CMAKE_ARGS ?= -DENABLE_ALSA=ON
+NPROC      := $(shell nproc)
 
-BUILD_DIR := build
-CORE_SRCS := src/config.cpp src/dmabuf_frame.cpp src/tracker.cpp src/npu_worker.cpp \
-             src/roi_fsm.cpp src/async_recorder.cpp src/audio_capture.cpp src/ipc_client.cpp \
-             src/pipeline.cpp
-CORE_OBJS := $(patsubst src/%.cpp,$(BUILD_DIR)/%.o,$(CORE_SRCS))
+.PHONY: all clean test test-release test-asan test-tsan
 
-.PHONY: all clean test test-asan test-tsan
+all:
+	$(CMAKE) -S . -B $(BUILD_DIR) -DCMAKE_BUILD_TYPE=Release $(CMAKE_ARGS)
+	$(CMAKE) --build $(BUILD_DIR) -j$(NPROC)
 
-all: $(BUILD_DIR)/edge_vision $(BUILD_DIR)/test_edge_vision_core
+test:
+	$(CMAKE) -S . -B $(BUILD_DIR) -DCMAKE_BUILD_TYPE=Debug $(CMAKE_ARGS)
+	$(CMAKE) --build $(BUILD_DIR) -j$(NPROC)
+	ctest --test-dir $(BUILD_DIR) --output-on-failure
 
-$(BUILD_DIR):
-	mkdir -p $(BUILD_DIR)
+test-release: all
+	ctest --test-dir $(BUILD_DIR) --output-on-failure
 
-$(BUILD_DIR)/%.o: src/%.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+test-asan:
+	$(CMAKE) -S . -B $(ASAN_DIR) -DCMAKE_BUILD_TYPE=Debug $(CMAKE_ARGS) \
+		-DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+		-DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+	$(CMAKE) --build $(ASAN_DIR) -j$(NPROC)
+	ASAN_OPTIONS=detect_leaks=1 ctest --test-dir $(ASAN_DIR) --output-on-failure
 
-$(BUILD_DIR)/edge_vision: $(CORE_OBJS) $(BUILD_DIR)/main.o
-	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS)
-
-$(BUILD_DIR)/test_edge_vision_core: $(CORE_OBJS) $(BUILD_DIR)/test_core.o
-	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS)
-
-test: $(BUILD_DIR)/test_edge_vision_core
-	./$(BUILD_DIR)/test_edge_vision_core
-
-test-asan: | $(BUILD_DIR)
-	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
-		-Iinclude -DHAVE_ALSA $(CORE_SRCS) src/test_core.cpp \
-		-o $(BUILD_DIR)/test_edge_vision_core_asan $(LDFLAGS)
-	./$(BUILD_DIR)/test_edge_vision_core_asan
-
-test-tsan: | $(BUILD_DIR)
-	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
-		-Iinclude -DHAVE_ALSA $(CORE_SRCS) src/test_core.cpp \
-		-o $(BUILD_DIR)/test_edge_vision_core_tsan $(LDFLAGS)
-	setarch $$(uname -m) -R ./$(BUILD_DIR)/test_edge_vision_core_tsan
+test-tsan:
+	$(CMAKE) -S . -B $(TSAN_DIR) -DCMAKE_BUILD_TYPE=Debug $(CMAKE_ARGS) \
+		-DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -Wno-tsan" \
+		-DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
+	$(CMAKE) --build $(TSAN_DIR) -j$(NPROC)
+	setarch $$(uname -m) -R ctest --test-dir $(TSAN_DIR) --output-on-failure
 
 clean:
-	rm -rf $(BUILD_DIR)
+	rm -rf $(BUILD_DIR) $(ASAN_DIR) $(TSAN_DIR)

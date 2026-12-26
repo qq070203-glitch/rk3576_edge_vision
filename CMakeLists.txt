@@ -137,6 +137,10 @@ target_link_libraries(edge_vision PRIVATE edge_vision_core)
 
 add_executable(test_edge_vision_core src/test_core.cpp)
 target_link_libraries(test_edge_vision_core PRIVATE edge_vision_core)
+enable_testing()
+add_test(NAME edge_vision_core_tests
+    COMMAND test_edge_vision_core
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_executable(bench_audio_jb src/bench_audio_jb.cpp)
 target_link_libraries(bench_audio_jb PRIVATE edge_vision_core)

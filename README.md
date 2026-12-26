@@ -114,7 +114,7 @@ sequenceDiagram
 - **缺少 `FP16` vs `INT8` 推理对比**：板端仅预置 INT8 量化模型（`yolov8n.rknn`），无 FP16 模型或源 ONNX。
 - **缺少 `Linux perf` 火焰图**：板端内核 `6.1.141` 无匹配 `linux-tools`，改用 `CLOCK_MONOTONIC` 分段打点与 `/proc/<pid>/stat` 量化。
 - **动态多目标 ROI 码率曲线待补**：静置测试场景 `tracker_active_tracks=0`，后续可在移动目标场景补测码率分布。
-- **单测框架待迁移**：当前使用自研 C++ 单测入口 `src/test_core.cpp`（未迁 `GoogleTest`），因含 36 处 `assert(副作用)`，须以 **`Debug`** 构建运行 `test_edge_vision_core`。
+- **单测框架待迁移**：当前使用自研 C++ 单测入口 `src/test_core.cpp`（未迁 `GoogleTest`）；已改为不受 `NDEBUG` 影响的 `CHECK()` 宏并接入 `ctest`，支持 `Debug` 与 `Release` 双模式运行。
 - **Jitter Buffer 口径**：上述图表数据为**链路/缓冲模拟口径**，非真实公网端到端测试。
 
 ---
@@ -122,10 +122,9 @@ sequenceDiagram
 ## 五、构建、测试与复现
 
 ```bash
-# 宿主机验证（test_edge_vision_core 请使用 Debug 构建）
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DENABLE_ALSA=ON
-cmake --build build -j$(nproc)
-./build/test_edge_vision_core && ./build/bench_audio_jb
+# 宿主机验证（Makefile 为 CMake 薄封装，Debug / Release 均支持 ctest）
+make test && make test-release
+./build/bench_audio_jb
 
 # ASan/UBSan 与 TSan（via CMake，与 CI 一致）
 cmake -S . -B build_asan -DCMAKE_BUILD_TYPE=Debug -DENABLE_ALSA=ON \

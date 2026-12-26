@@ -115,6 +115,8 @@ int main(int argc, char** argv) {
     }
     if (!rknn_model_override.empty()) {
         cfg.rknn_model_path = rknn_model_override;
+    } else if (const char* env_model = std::getenv("RKNN_MODEL_PATH"); env_model && env_model[0] != '\0') {
+        cfg.rknn_model_path = env_model;
     }
     if (npu_enable_override == 1) {
         cfg.enable_npu = true;

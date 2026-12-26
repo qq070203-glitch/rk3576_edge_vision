@@ -49,7 +49,7 @@ struct NpuStats {
 struct NpuPoolConfig {
     bool enabled = true;
     int num_cores = 2; // RK3576 dual-core NPU (Core 0 + Core 1)
-    std::string model_path = "/home/pi/models/yolov8n-rk3576-i8/yolov8n.rknn";
+    std::string model_path = "models/yolov8n.rknn";
     float conf_thresh = 0.25f;
     float nms_thresh = 0.45f;
 };

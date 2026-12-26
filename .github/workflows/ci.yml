@@ -22,8 +22,14 @@ jobs:
         run: |
           cmake -S . -B build_ci_dbg -DCMAKE_BUILD_TYPE=Debug -DENABLE_ALSA=ON
           cmake --build build_ci_dbg -j$(nproc)
-          ./build_ci_dbg/test_edge_vision_core
+          ctest --test-dir build_ci_dbg --output-on-failure
           ./build_ci_dbg/bench_audio_jb > /dev/null
+
+      - name: Release clean build & core unit tests (NDEBUG safe)
+        run: |
+          cmake -S . -B build_ci_rel -DCMAKE_BUILD_TYPE=Release -DENABLE_ALSA=ON
+          cmake --build build_ci_rel -j$(nproc)
+          ctest --test-dir build_ci_rel --output-on-failure
 
       - name: ASan + UBSan + LSan tests
         run: |
@@ -31,15 +37,17 @@ jobs:
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
           cmake --build build_ci_asan -j$(nproc)
-          ASAN_OPTIONS=detect_leaks=1 ./build_ci_asan/test_edge_vision_core
+          ASAN_OPTIONS=detect_leaks=1 ctest --test-dir build_ci_asan --output-on-failure
 
       - name: TSan tests
         run: |
+          # -Wno-tsan is scoped only here: GCC 13 emits -Wtsan for C11 atomic_thread_fence
+          # used by the ARM64-safe seqlock protocol in include/ipc_schema.h.
           cmake -S . -B build_ci_tsan -DCMAKE_BUILD_TYPE=Debug -DENABLE_ALSA=ON \
             -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -Wno-tsan" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
           cmake --build build_ci_tsan -j$(nproc)
-          setarch $(uname -m) -R ./build_ci_tsan/test_edge_vision_core
+          setarch $(uname -m) -R ctest --test-dir build_ci_tsan --output-on-failure
 
       - name: Chart script syntax, SVG XML & hygiene checks
         run: |
