@@ -37,6 +37,8 @@
 
 ## 三、 申报指标 vs 12 小时实测对照
 
+![Stage 5 12h Joint Soak Dashboard](assets/stage5_soak12h_dashboard.svg)
+
 | 指标项 | 申报目标 | 12h 实测（全量 42,891 / 42,422 / 2,850 条采样） | 判定 |
 | :--- | :--- | :--- | :---: |
 | 帧率稳定性（`>= 10 s`） | `30 FPS ± 5%`（`[28.5, 31.5]`） | 均值 **`29.995 FPS`**，中位 `29.98`，范围 `[24.68, 30.62]`；仅 **2 个**瞬时单点落出 ±5%（`t=7709.1 s` `27.96`、`t=17532.0 s` `24.68`，均次秒立即恢复 `30.0+`，对应 `bp_drop=4` 与 `max_pts_gap_ms=133 ms`，`hang_ms=0`） | ✅ 通过 |
@@ -51,6 +53,8 @@
 ---
 
 ## 四、 分小时全程曲线（`H01`–`H12`，非仅首尾两点）
+
+![Stage 5 12h Hourly Profile Matrix](assets/stage5_soak12h_hourly_summary.svg)
 
 | 小时 | 采样数 | FPS `min/avg/max` | `NPU P99` `avg/max` (ms) | `worker VmRSS` `min~max` (KB) | `worker FDs` | `daemon RSS/FDs` | `soc/npu` max (°C) | `hang_max` |
 | :---: | ---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |

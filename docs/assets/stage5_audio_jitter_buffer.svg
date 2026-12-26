@@ -1,0 +1,185 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="560" viewBox="0 0 1120 560" role="img" aria-label="Stage 5 · Audio UDP Jitter Buffer: Fixed 2-Frame vs Adaptive Watermark">
+<defs>
+  <pattern id="hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+    <rect width="8" height="8" fill="#f1f5f9"/>
+    <line x1="0" y1="0" x2="0" y2="8" stroke="#cbd5e1" stroke-width="2.5"/>
+  </pattern>
+</defs>
+<rect x="0.5" y="0.5" width="1119" height="559" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="0" y="0" width="1120" height="6" rx="12" fill="#2563eb"/>
+<rect x="0" y="3" width="1120" height="3" fill="#2563eb"/>
+<text x="32" y="38" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="18.5" font-weight="700" fill="#0f172a">Stage 5 · Audio UDP Jitter Buffer: Fixed 2-Frame vs Adaptive Watermark</text>
+<text x="32" y="59" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="12.5" fill="#475569">LINK / BUFFER SIMULATION (not public-internet E2E) · 16 kHz / S16_LE / 1ch / 20 ms · 600 frames (12 s) · seed 20261224</text>
+<rect x="934.4" y="20" width="153.6" height="28" rx="14" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1"/>
+<text x="1011.2" y="38.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#2563eb">0.00% active stall</text>
+<line x1="32" y1="72" x2="1088" y2="72" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="32.0" y="92.0" width="520.0" height="198.0" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="86.0" y="140.0" width="450.0" height="126.0" fill="#ffffff" stroke="#e2e8f0" stroke-width="0.8"/>
+<text x="46.0" y="112.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="12.2" font-weight="700" fill="#0f172a">Total Loss Rate (%)</text>
+<rect x="46.0" y="118.5" width="10" height="10" rx="2" fill="#ea580c"/>
+<text x="62.0" y="127.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.0" fill="#475569">fixed_2f</text>
+<rect x="124.0" y="118.5" width="10" height="10" rx="2" fill="#0d9488"/>
+<text x="140.0" y="127.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.0" fill="#475569">adaptive</text>
+<line x1="86.0" y1="266.0" x2="536.0" y2="266.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="79.0" y="269.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">0%</text>
+<line x1="86.0" y1="234.5" x2="536.0" y2="234.5" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="79.0" y="238.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">8%</text>
+<line x1="86.0" y1="203.0" x2="536.0" y2="203.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="79.0" y="206.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">16%</text>
+<line x1="86.0" y1="171.5" x2="536.0" y2="171.5" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="79.0" y="175.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">24%</text>
+<line x1="86.0" y1="140.0" x2="536.0" y2="140.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="79.0" y="143.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">32%</text>
+<line x1="86.0" y1="266.0" x2="536.0" y2="266.0" stroke="#94a3b8" stroke-width="1.1"/>
+<line x1="86.0" y1="140.0" x2="86.0" y2="266.0" stroke="#94a3b8" stroke-width="1.1"/>
+<line x1="142.2" y1="266.0" x2="142.2" y2="270.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="142.2" y="281.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">Clean LAN</text>
+<line x1="254.8" y1="266.0" x2="254.8" y2="270.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="254.8" y="281.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">Reorder 10%</text>
+<line x1="367.2" y1="266.0" x2="367.2" y2="270.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="367.2" y="281.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">Weak 5L/10R/30j</text>
+<line x1="479.8" y1="266.0" x2="479.8" y2="270.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="479.8" y="281.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">Burst Jitter 20–60 ms</text>
+<rect x="110.2" y="262.7" width="28.0" height="3.3" rx="3" fill="#ea580c"/>
+<text x="124.2" y="258.7" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#ea580c">0.8%</text>
+<rect x="146.2" y="257.0" width="28.0" height="9.0" rx="3" fill="#0d9488"/>
+<text x="160.2" y="253.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#0d9488">2.3%</text>
+<rect x="222.8" y="223.0" width="28.0" height="43.0" rx="3" fill="#ea580c"/>
+<text x="236.8" y="219.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#ea580c">10.9%</text>
+<rect x="258.8" y="251.3" width="28.0" height="14.7" rx="3" fill="#0d9488"/>
+<text x="272.8" y="247.3" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#0d9488">3.7%</text>
+<rect x="335.2" y="159.7" width="28.0" height="106.3" rx="3" fill="#ea580c"/>
+<text x="349.2" y="155.7" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#ea580c">27.0%</text>
+<rect x="371.2" y="239.6" width="28.0" height="26.4" rx="3" fill="#0d9488"/>
+<text x="385.2" y="235.6" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#0d9488">6.7%</text>
+<rect x="447.8" y="180.6" width="28.0" height="85.4" rx="3" fill="#ea580c"/>
+<text x="461.8" y="176.6" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#ea580c">21.7%</text>
+<rect x="483.8" y="244.1" width="28.0" height="21.9" rx="3" fill="#0d9488"/>
+<text x="497.8" y="240.1" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#0d9488">5.6%</text>
+<rect x="568.0" y="92.0" width="520.0" height="198.0" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="622.0" y="140.0" width="450.0" height="126.0" fill="#ffffff" stroke="#e2e8f0" stroke-width="0.8"/>
+<text x="582.0" y="112.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="12.2" font-weight="700" fill="#0f172a">PLC Frames (lower is better)</text>
+<rect x="582.0" y="118.5" width="10" height="10" rx="2" fill="#ea580c"/>
+<text x="598.0" y="127.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.0" fill="#475569">fixed_2f</text>
+<rect x="660.0" y="118.5" width="10" height="10" rx="2" fill="#0d9488"/>
+<text x="676.0" y="127.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.0" fill="#475569">adaptive</text>
+<line x1="622.0" y1="266.0" x2="1072.0" y2="266.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="615.0" y="269.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">0</text>
+<line x1="622.0" y1="224.0" x2="1072.0" y2="224.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="615.0" y="227.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">60</text>
+<line x1="622.0" y1="182.0" x2="1072.0" y2="182.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="615.0" y="185.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">120</text>
+<line x1="622.0" y1="140.0" x2="1072.0" y2="140.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="615.0" y="143.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">180</text>
+<line x1="622.0" y1="266.0" x2="1072.0" y2="266.0" stroke="#94a3b8" stroke-width="1.1"/>
+<line x1="622.0" y1="140.0" x2="622.0" y2="266.0" stroke="#94a3b8" stroke-width="1.1"/>
+<line x1="678.2" y1="266.0" x2="678.2" y2="270.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="678.2" y="281.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">Clean LAN</text>
+<line x1="790.8" y1="266.0" x2="790.8" y2="270.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="790.8" y="281.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">Reorder 10%</text>
+<line x1="903.2" y1="266.0" x2="903.2" y2="270.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="903.2" y="281.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">Weak 5L/10R/30j</text>
+<line x1="1015.8" y1="266.0" x2="1015.8" y2="270.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="1015.8" y="281.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">Burst Jitter 20–60 ms</text>
+<rect x="646.2" y="263.9" width="28.0" height="2.1" rx="3" fill="#ea580c"/>
+<text x="660.2" y="259.9" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#ea580c">3</text>
+<rect x="682.2" y="263.9" width="28.0" height="2.1" rx="3" fill="#0d9488"/>
+<text x="696.2" y="259.9" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#0d9488">3</text>
+<rect x="758.8" y="221.2" width="28.0" height="44.8" rx="3" fill="#ea580c"/>
+<text x="772.8" y="217.2" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#ea580c">64</text>
+<rect x="794.8" y="257.6" width="28.0" height="8.4" rx="3" fill="#0d9488"/>
+<text x="808.8" y="253.6" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#0d9488">12</text>
+<rect x="871.2" y="156.1" width="28.0" height="109.9" rx="3" fill="#ea580c"/>
+<text x="885.2" y="152.1" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#ea580c">157</text>
+<rect x="907.2" y="243.6" width="28.0" height="22.4" rx="3" fill="#0d9488"/>
+<text x="921.2" y="239.6" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#0d9488">32</text>
+<rect x="983.8" y="181.3" width="28.0" height="84.7" rx="3" fill="#ea580c"/>
+<text x="997.8" y="177.3" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#ea580c">121</text>
+<rect x="1019.8" y="248.5" width="28.0" height="17.5" rx="3" fill="#0d9488"/>
+<text x="1033.8" y="244.5" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#0d9488">25</text>
+<rect x="32.0" y="306.0" width="520.0" height="198.0" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="86.0" y="354.0" width="450.0" height="126.0" fill="#ffffff" stroke="#e2e8f0" stroke-width="0.8"/>
+<text x="46.0" y="326.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="12.2" font-weight="700" fill="#0f172a">Active-Stream Stall Rate (%)</text>
+<rect x="46.0" y="332.5" width="10" height="10" rx="2" fill="#ea580c"/>
+<text x="62.0" y="341.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.0" fill="#475569">fixed_2f</text>
+<rect x="124.0" y="332.5" width="10" height="10" rx="2" fill="#0d9488"/>
+<text x="140.0" y="341.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.0" fill="#475569">adaptive</text>
+<line x1="86.0" y1="480.0" x2="536.0" y2="480.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="79.0" y="483.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">0.0%</text>
+<line x1="86.0" y1="445.0" x2="536.0" y2="445.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="79.0" y="448.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">0.5%</text>
+<line x1="86.0" y1="410.0" x2="536.0" y2="410.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="79.0" y="413.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">1.0%</text>
+<line x1="86.0" y1="375.0" x2="536.0" y2="375.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="79.0" y="378.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">1.5%</text>
+<line x1="86.0" y1="480.0" x2="536.0" y2="480.0" stroke="#94a3b8" stroke-width="1.1"/>
+<line x1="86.0" y1="354.0" x2="86.0" y2="480.0" stroke="#94a3b8" stroke-width="1.1"/>
+<line x1="142.2" y1="480.0" x2="142.2" y2="484.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="142.2" y="495.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">Clean LAN</text>
+<line x1="254.8" y1="480.0" x2="254.8" y2="484.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="254.8" y="495.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">Reorder 10%</text>
+<line x1="367.2" y1="480.0" x2="367.2" y2="484.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="367.2" y="495.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">Weak 5L/10R/30j</text>
+<line x1="479.8" y1="480.0" x2="479.8" y2="484.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="479.8" y="495.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">Burst Jitter 20–60 ms</text>
+<rect x="110.2" y="480.0" width="28.0" height="0.0" rx="3" fill="#ea580c"/>
+<text x="124.2" y="476.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#ea580c">0.00%</text>
+<rect x="146.2" y="480.0" width="28.0" height="0.0" rx="3" fill="#0d9488"/>
+<text x="160.2" y="476.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#0d9488">0.00%</text>
+<rect x="222.8" y="480.0" width="28.0" height="0.0" rx="3" fill="#ea580c"/>
+<text x="236.8" y="476.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#ea580c">0.00%</text>
+<rect x="258.8" y="480.0" width="28.0" height="0.0" rx="3" fill="#0d9488"/>
+<text x="272.8" y="476.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#0d9488">0.00%</text>
+<rect x="335.2" y="433.3" width="28.0" height="46.7" rx="3" fill="#ea580c"/>
+<text x="349.2" y="429.3" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#ea580c">0.67%</text>
+<rect x="371.2" y="480.0" width="28.0" height="0.0" rx="3" fill="#0d9488"/>
+<text x="385.2" y="476.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#0d9488">0.00%</text>
+<rect x="447.8" y="386.5" width="28.0" height="93.5" rx="3" fill="#ea580c"/>
+<text x="461.8" y="382.5" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#ea580c">1.34%</text>
+<rect x="483.8" y="480.0" width="28.0" height="0.0" rx="3" fill="#0d9488"/>
+<text x="497.8" y="476.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#0d9488">0.00%</text>
+<rect x="568.0" y="306.0" width="520.0" height="198.0" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="622.0" y="354.0" width="450.0" height="126.0" fill="#ffffff" stroke="#e2e8f0" stroke-width="0.8"/>
+<text x="582.0" y="326.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="12.2" font-weight="700" fill="#0f172a">Avg Buffer Delay (ms) &amp; Final Depth</text>
+<rect x="582.0" y="332.5" width="10" height="10" rx="2" fill="#ea580c"/>
+<text x="598.0" y="341.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.0" fill="#475569">fixed_2f</text>
+<rect x="660.0" y="332.5" width="10" height="10" rx="2" fill="#0d9488"/>
+<text x="676.0" y="341.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.0" fill="#475569">adaptive</text>
+<line x1="622.0" y1="480.0" x2="1072.0" y2="480.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="615.0" y="483.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">0</text>
+<line x1="622.0" y1="447.7" x2="1072.0" y2="447.7" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="615.0" y="451.2" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">50</text>
+<line x1="622.0" y1="415.4" x2="1072.0" y2="415.4" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="615.0" y="418.9" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">100</text>
+<line x1="622.0" y1="383.1" x2="1072.0" y2="383.1" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="615.0" y="386.6" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">150</text>
+<line x1="622.0" y1="480.0" x2="1072.0" y2="480.0" stroke="#94a3b8" stroke-width="1.1"/>
+<line x1="622.0" y1="354.0" x2="622.0" y2="480.0" stroke="#94a3b8" stroke-width="1.1"/>
+<line x1="678.2" y1="480.0" x2="678.2" y2="484.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="678.2" y="495.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">Clean LAN</text>
+<line x1="790.8" y1="480.0" x2="790.8" y2="484.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="790.8" y="495.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">Reorder 10%</text>
+<line x1="903.2" y1="480.0" x2="903.2" y2="484.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="903.2" y="495.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">Weak 5L/10R/30j</text>
+<line x1="1015.8" y1="480.0" x2="1015.8" y2="484.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="1015.8" y="495.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">Burst Jitter 20–60 ms</text>
+<rect x="646.2" y="454.2" width="28.0" height="25.8" rx="3" fill="#ea580c"/>
+<text x="660.2" y="450.2" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#ea580c">40/d2</text>
+<rect x="682.2" y="452.1" width="28.0" height="27.9" rx="3" fill="#0d9488"/>
+<text x="696.2" y="448.1" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#0d9488">43/d2</text>
+<rect x="758.8" y="454.2" width="28.0" height="25.8" rx="3" fill="#ea580c"/>
+<text x="772.8" y="450.2" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#ea580c">40/d2</text>
+<rect x="794.8" y="430.8" width="28.0" height="49.2" rx="3" fill="#0d9488"/>
+<text x="808.8" y="426.8" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#0d9488">76/d4</text>
+<rect x="871.2" y="454.2" width="28.0" height="25.8" rx="3" fill="#ea580c"/>
+<text x="885.2" y="450.2" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#ea580c">40/d2</text>
+<rect x="907.2" y="399.8" width="28.0" height="80.2" rx="3" fill="#0d9488"/>
+<text x="921.2" y="395.8" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#0d9488">124/d6</text>
+<rect x="983.8" y="454.2" width="28.0" height="25.8" rx="3" fill="#ea580c"/>
+<text x="997.8" y="450.2" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#ea580c">40/d2</text>
+<rect x="1019.8" y="375.1" width="28.0" height="104.9" rx="3" fill="#0d9488"/>
+<text x="1033.8" y="371.1" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="7.8" font-weight="600" fill="#0d9488">162/d8</text>
+<line x1="32" y1="526" x2="1088" y2="526" stroke="#e2e8f0" stroke-width="1"/>
+<text x="32" y="545" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="9.8" fill="#64748b">Source: stage5_audio/01_board_audio_jb_active.csv (bit-identical host &amp; ARM64) · pts_reg=0, reallocs=0</text>
+<text x="1088" y="545" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">bench/generate_charts.py</text>
+</svg>

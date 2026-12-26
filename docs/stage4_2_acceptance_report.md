@@ -16,6 +16,8 @@
 
 ## 二、 申报指标 vs 实测结果对照
 
+![Stage 4 USB Hotplug and Clock Drift A/V Sync](assets/stage4_hotplug_and_avsync.svg)
+
 | 指标项 | 申报目标值 | 实测结果 | 判定 | 证据位置 |
 | :--- | :--- | :--- | :--- | :--- |
 | 长时音画同步误差上限 | `|av_sync_offset_ms| < 40.0 ms`（稳态目标 P99 `< 15.0 ms`），音/视频 `pts_regressions == 0` | **板端 120 s 真机实测**：`KT USB Audio` 相对晶振漂移 `-30.84 ppm`（`-1.85 ms/min`），`resample_ratio=0.999969`，稳态 `av_off_ms=-0.02 ms`，全程最大 `2.73 ms`（`<< 40 ms`），`av_a_reg=0`、`av_v_reg=0`；**宿主机 6 分钟 `±200 ppm` 注入**：未补偿漂移 `> 50 ms`（~72 ms），补偿后最大 `< 10.0 ms`、稳态 `< 5.0 ms` | 通过 | `bench_logs/stage4_2_acceptance/03_board_120s_avsync_fmp4.log`、`03_board_120s_avsync.csv`、`01_host_sanitizers.log` |

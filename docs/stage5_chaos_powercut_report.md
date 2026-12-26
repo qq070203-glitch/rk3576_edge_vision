@@ -22,6 +22,8 @@
 
 ## 二、 20 次真机物理拔电逐轮明细（`powercut_ledger.csv`）
 
+![Stage 5 20x Physical Power-Cut Ledger](assets/stage5_chaos_powercut.svg)
+
 - **基线录像**（`round=0` 落盘并 `sync`，每轮重启后均复核 SHA-256 + `ffmpeg -v error -f null -` 全帧解码）：
   - `rec_baseline/fmp4/alarm_0001_000.mp4`：`14.976 s` / `8,064,419 B`（`H.264 1920×1080 + AAC`）→ 拔电 20 次后 **`FINAL_DECODE_OK`**
   - `rec_baseline/ts/alarm_0001_000.ts`：`15.040 s` / `8,281,400 B`（`H.264 1920×1080 + AAC`）→ 拔电 20 次后 **`FINAL_DECODE_OK`**

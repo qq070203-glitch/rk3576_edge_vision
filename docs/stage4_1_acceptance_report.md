@@ -16,6 +16,8 @@
 
 ## 二、 申报指标 vs 实测结果对照
 
+![Stage 4 USB Hotplug and Clock Drift A/V Sync](assets/stage4_hotplug_and_avsync.svg)
+
 | 指标项 | 申报目标值 | 实测结果 | 判定 | 证据位置 |
 | :--- | :--- | :--- | :--- | :--- |
 | 设备名动态匹配成功率（`KT USB Audio`） | `100%`（零硬编码索引，无设备时不静默冒充） | 插卡动态命中 `card=2 id='Audio' name='KT USB Audio' driver='USB-Audio' -> plughw:2,0`；未插卡时显式报 `err=-19` 进降级态，未回退板载 `card 0` | 通过 | `bench_logs/stage4_1_acceptance/03_board_unplugged_degrade.log`、`04_board_unplug_replug.log` |

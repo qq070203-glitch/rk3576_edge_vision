@@ -34,6 +34,10 @@
 
 ## 三、 弱网模拟对比（链路/缓冲模拟口径，非公网端到端）
 
+> 增补阶段五 `active_stream_only` 口径可视化见：[stage5_audio_jitter_buffer.svg](assets/stage5_audio_jitter_buffer.svg)
+
+![Stage 5 Audio UDP Jitter Buffer](assets/stage5_audio_jitter_buffer.svg)
+
 | 场景 | 模式 | 乱序重排 | 迟到丢弃 | 总丢包 | 丢包率 | PLC 帧 | 静音帧 | 平均缓冲延迟 | 终态目标水位 | PTS 回退 | 堆重分配 |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `clean_lan` | `fixed_2f` | 0 | 0 | 5 | 0.83% | 3 | 2 | 40.0 ms | 2 | 0 | 0 |

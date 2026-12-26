@@ -1,0 +1,179 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="700" viewBox="0 0 1140 700" role="img" aria-label="Stage 5 · Zero-Copy A/B (mpp_zc vs memcpy) &amp; RGA→RKNN io_mem Fix">
+<defs>
+  <pattern id="hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+    <rect width="8" height="8" fill="#f1f5f9"/>
+    <line x1="0" y1="0" x2="0" y2="8" stroke="#cbd5e1" stroke-width="2.5"/>
+  </pattern>
+</defs>
+<rect x="0.5" y="0.5" width="1139" height="699" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="0" y="0" width="1140" height="6" rx="12" fill="#2563eb"/>
+<rect x="0" y="3" width="1140" height="3" fill="#2563eb"/>
+<text x="32" y="38" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="18.5" font-weight="700" fill="#0f172a">Stage 5 · Zero-Copy A/B (mpp_zc vs memcpy) &amp; RGA→RKNN io_mem Fix</text>
+<text x="32" y="59" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="12.5" fill="#475569">Same-pipeline RK3576 Release (-O3) measurements · 1920×1080 NV12 @ 30 FPS H.264 4 Mbps · steady-state t ≥ 3 s</text>
+<rect x="954.4" y="20" width="153.6" height="28" rx="14" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1"/>
+<text x="1031.2" y="38.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#2563eb">Zero-Copy Verified</text>
+<line x1="32" y1="72" x2="1108" y2="72" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="32.0" y="86" width="528.0" height="44" rx="7" fill="#f8fafc" stroke="#e2e8f0"/>
+<rect x="32.0" y="86" width="4" height="44" rx="2" fill="#2563eb"/>
+<text x="46.0" y="105" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">A. Same-Pipeline A/B: DMA-BUF Zero-Copy vs 1-Hop memcpy</text>
+<text x="46.0" y="121" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.5" fill="#475569">30 s each (n=27 steady) · 897 cap / 896 enc · 2,657.8 MB copied in memcpy mode</text>
+<rect x="580.0" y="86" width="528.0" height="44" rx="7" fill="#f8fafc" stroke="#e2e8f0"/>
+<rect x="580.0" y="86" width="4" height="44" rx="2" fill="#0d9488"/>
+<text x="594.0" y="105" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">B. RGA→RKNN Fix: rknn_set_io_mem ret=-4 → zc_io_mem=1</text>
+<text x="594.0" y="121" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.5" fill="#475569">20 s each (n=17 steady) · dual-core INT8 yolov8n + ROI · 598/598 OK</text>
+<rect x="32.0" y="142.0" width="528.0" height="294.0" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+<text x="48.0" y="164.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">Steady-State Means (lower is better)</text>
+<rect x="490.0" y="154.0" width="10" height="10" rx="2" fill="#ea580c"/>
+<text x="504.0" y="163.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.5" fill="#475569">memcpy</text>
+<rect x="412.0" y="154.0" width="10" height="10" rx="2" fill="#2563eb"/>
+<text x="426.0" y="163.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.5" fill="#475569">mpp_zc=1</text>
+<text x="154.0" y="199.4" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="11.2" font-weight="600" fill="#0f172a">1-Core CPU</text>
+<rect x="164.0" y="187.8" width="144.3" height="11.6" rx="3" fill="#2563eb"/>
+<text x="314.3" y="196.9" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="600" fill="#2563eb">12.90%</text>
+<rect x="164.0" y="203.4" width="244.3" height="11.6" rx="3" fill="#ea580c"/>
+<text x="414.3" y="212.4" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#ea580c">21.84%</text>
+<text x="546.0" y="199.8" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">+8.94 pp</text>
+<line x1="46.0" y1="222.3" x2="546.0" y2="222.3" stroke="#e2e8f0" stroke-width="0.7"/>
+<text x="154.0" y="240.7" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="11.2" font-weight="600" fill="#0f172a">Enc P50</text>
+<rect x="164.0" y="229.1" width="168.4" height="11.6" rx="3" fill="#2563eb"/>
+<text x="338.4" y="238.2" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="600" fill="#2563eb">8.89 ms</text>
+<rect x="164.0" y="244.7" width="244.3" height="11.6" rx="3" fill="#ea580c"/>
+<text x="414.3" y="253.8" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#ea580c">12.89 ms</text>
+<text x="546.0" y="241.1" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">+4.01 ms</text>
+<line x1="46.0" y1="263.7" x2="546.0" y2="263.7" stroke="#e2e8f0" stroke-width="0.7"/>
+<text x="154.0" y="282.0" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="11.2" font-weight="600" fill="#0f172a">Enc P99</text>
+<rect x="164.0" y="270.5" width="174.1" height="11.6" rx="3" fill="#2563eb"/>
+<text x="344.1" y="279.5" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="600" fill="#2563eb">11.42 ms</text>
+<rect x="164.0" y="286.0" width="244.3" height="11.6" rx="3" fill="#ea580c"/>
+<text x="414.3" y="295.1" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#ea580c">16.02 ms</text>
+<text x="546.0" y="282.4" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">+4.60 ms</text>
+<line x1="46.0" y1="305.0" x2="546.0" y2="305.0" stroke="#e2e8f0" stroke-width="0.7"/>
+<text x="154.0" y="323.4" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="11.2" font-weight="600" fill="#0f172a">E2E P50</text>
+<rect x="164.0" y="311.8" width="236.3" height="11.6" rx="3" fill="#2563eb"/>
+<text x="406.3" y="320.9" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="600" fill="#2563eb">31.13 ms</text>
+<rect x="164.0" y="327.4" width="244.3" height="11.6" rx="3" fill="#ea580c"/>
+<text x="414.3" y="336.4" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#ea580c">32.19 ms</text>
+<text x="546.0" y="323.8" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">+1.06 ms</text>
+<line x1="46.0" y1="346.3" x2="546.0" y2="346.3" stroke="#e2e8f0" stroke-width="0.7"/>
+<text x="154.0" y="364.7" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="11.2" font-weight="600" fill="#0f172a">E2E P99</text>
+<rect x="164.0" y="353.1" width="227.6" height="11.6" rx="3" fill="#2563eb"/>
+<text x="397.6" y="362.2" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="600" fill="#2563eb">34.42 ms</text>
+<rect x="164.0" y="368.7" width="244.3" height="11.6" rx="3" fill="#ea580c"/>
+<text x="414.3" y="377.8" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#ea580c">36.94 ms</text>
+<text x="546.0" y="365.1" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">+2.53 ms</text>
+<line x1="46.0" y1="387.7" x2="546.0" y2="387.7" stroke="#e2e8f0" stroke-width="0.7"/>
+<text x="154.0" y="406.0" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="11.2" font-weight="600" fill="#0f172a">VmRSS</text>
+<rect x="164.0" y="394.5" width="221.8" height="11.6" rx="3" fill="#2563eb"/>
+<text x="391.8" y="403.5" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="600" fill="#2563eb">29.07 MB</text>
+<rect x="164.0" y="410.0" width="244.3" height="11.6" rx="3" fill="#ea580c"/>
+<text x="414.3" y="419.1" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#ea580c">32.03 MB</text>
+<text x="546.0" y="406.4" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">+2.96 MB</text>
+<rect x="580.0" y="142.0" width="528.0" height="294.0" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+<text x="596.0" y="164.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">Steady-State Means (lower is better)</text>
+<rect x="984.0" y="154.0" width="10" height="10" rx="2" fill="#dc2626"/>
+<text x="998.0" y="163.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.5" fill="#475569">ret=-4 fallback</text>
+<rect x="888.0" y="154.0" width="10" height="10" rx="2" fill="#0d9488"/>
+<text x="902.0" y="163.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.5" fill="#475569">zc_io_mem=1</text>
+<text x="702.0" y="199.4" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="11.2" font-weight="600" fill="#0f172a">1-Core CPU</text>
+<rect x="712.0" y="187.8" width="208.4" height="11.6" rx="3" fill="#0d9488"/>
+<text x="926.4" y="196.9" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="600" fill="#0d9488">48.40%</text>
+<rect x="712.0" y="203.4" width="244.3" height="11.6" rx="3" fill="#dc2626"/>
+<text x="962.3" y="212.4" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#dc2626">56.75%</text>
+<text x="1094.0" y="199.8" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">-8.35 pp</text>
+<line x1="594.0" y1="222.3" x2="1094.0" y2="222.3" stroke="#e2e8f0" stroke-width="0.7"/>
+<text x="702.0" y="240.7" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="11.2" font-weight="600" fill="#0f172a">VmRSS</text>
+<rect x="712.0" y="229.1" width="222.0" height="11.6" rx="3" fill="#0d9488"/>
+<text x="940.0" y="238.2" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="600" fill="#0d9488">54.97 MB</text>
+<rect x="712.0" y="244.7" width="244.3" height="11.6" rx="3" fill="#dc2626"/>
+<text x="962.3" y="253.8" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#dc2626">60.51 MB</text>
+<text x="1094.0" y="241.1" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">-5.54 MB</text>
+<line x1="594.0" y1="263.7" x2="1094.0" y2="263.7" stroke="#e2e8f0" stroke-width="0.7"/>
+<text x="702.0" y="282.0" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="11.2" font-weight="600" fill="#0f172a">OpenFDs</text>
+<rect x="712.0" y="270.5" width="176.8" height="11.6" rx="3" fill="#0d9488"/>
+<text x="894.8" y="279.5" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="600" fill="#0d9488">47.11</text>
+<rect x="712.0" y="286.0" width="244.3" height="11.6" rx="3" fill="#dc2626"/>
+<text x="962.3" y="295.1" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#dc2626">65.11</text>
+<text x="1094.0" y="282.4" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">-18 FDs</text>
+<line x1="594.0" y1="305.0" x2="1094.0" y2="305.0" stroke="#e2e8f0" stroke-width="0.7"/>
+<text x="702.0" y="323.4" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="11.2" font-weight="600" fill="#0f172a">NPU P50</text>
+<rect x="712.0" y="311.8" width="218.9" height="11.6" rx="3" fill="#0d9488"/>
+<text x="936.9" y="320.9" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="600" fill="#0d9488">25.39 ms</text>
+<rect x="712.0" y="327.4" width="244.3" height="11.6" rx="3" fill="#dc2626"/>
+<text x="962.3" y="336.4" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#dc2626">28.34 ms</text>
+<text x="1094.0" y="323.8" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">-2.95 ms</text>
+<line x1="594.0" y1="346.3" x2="1094.0" y2="346.3" stroke="#e2e8f0" stroke-width="0.7"/>
+<text x="702.0" y="364.7" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="11.2" font-weight="600" fill="#0f172a">NPU P99</text>
+<rect x="712.0" y="353.1" width="208.5" height="11.6" rx="3" fill="#0d9488"/>
+<text x="926.5" y="362.2" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="600" fill="#0d9488">29.27 ms</text>
+<rect x="712.0" y="368.7" width="244.3" height="11.6" rx="3" fill="#dc2626"/>
+<text x="962.3" y="377.8" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#dc2626">34.30 ms</text>
+<text x="1094.0" y="365.1" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">-5.03 ms</text>
+<line x1="594.0" y1="387.7" x2="1094.0" y2="387.7" stroke="#e2e8f0" stroke-width="0.7"/>
+<text x="702.0" y="406.0" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="11.2" font-weight="600" fill="#0f172a">ret=-4 WARNs</text>
+<rect x="712.0" y="394.5" width="0.0" height="11.6" rx="3" fill="#0d9488"/>
+<text x="718.0" y="403.5" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="600" fill="#0d9488">0.00</text>
+<rect x="712.0" y="410.0" width="244.3" height="11.6" rx="3" fill="#dc2626"/>
+<text x="962.3" y="419.1" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#dc2626">2.00</text>
+<text x="1094.0" y="406.4" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">eliminated</text>
+<rect x="32.0" y="450.0" width="528.0" height="200.0" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="86.0" y="498.0" width="458.0" height="118.0" fill="#ffffff" stroke="#e2e8f0" stroke-width="0.8"/>
+<text x="46.0" y="470.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="12.2" font-weight="700" fill="#0f172a">Per-Second 1-Core CPU% (Zero-Copy vs memcpy)</text>
+<text x="546.0" y="470.0" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10" fill="#64748b">%</text>
+<line x1="46.0" y1="481.5" x2="58.0" y2="481.5" stroke="#2563eb" stroke-width="2.2"/>
+<text x="62.0" y="485.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.0" fill="#475569">mpp_zc=1</text>
+<line x1="124.0" y1="481.5" x2="136.0" y2="481.5" stroke="#ea580c" stroke-width="2.2"/>
+<text x="140.0" y="485.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.0" fill="#475569">memcpy</text>
+<line x1="86.0" y1="604.2" x2="544.0" y2="604.2" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="79.0" y="607.7" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">10</text>
+<line x1="86.0" y1="574.7" x2="544.0" y2="574.7" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="79.0" y="578.2" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">15</text>
+<line x1="86.0" y1="545.2" x2="544.0" y2="545.2" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="79.0" y="548.7" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">20</text>
+<line x1="86.0" y1="515.7" x2="544.0" y2="515.7" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="79.0" y="519.2" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">25</text>
+<line x1="86.0" y1="616.0" x2="544.0" y2="616.0" stroke="#94a3b8" stroke-width="1.1"/>
+<line x1="86.0" y1="498.0" x2="86.0" y2="616.0" stroke="#94a3b8" stroke-width="1.1"/>
+<line x1="86.0" y1="616.0" x2="86.0" y2="620.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="86.0" y="631.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">3s</text>
+<line x1="237.1" y1="616.0" x2="237.1" y2="620.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="237.1" y="631.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">12s</text>
+<line x1="392.9" y1="616.0" x2="392.9" y2="620.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="392.9" y="631.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">21s</text>
+<line x1="544.0" y1="616.0" x2="544.0" y2="620.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="544.0" y="631.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">30s</text>
+<text x="315.0" y="645.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.5" fill="#475569">Steady-State Elapsed Time (s)</text>
+<polyline fill="none" stroke="#ea580c" stroke-width="2" points="86.2,545.7 103.1,545.6 120.3,545.6 137.2,551.4 154.2,551.5 171.3,545.6 188.3,546.1 205.4,545.8 222.4,551.5 239.5,539.7 256.5,545.6 273.4,551.5 290.6,539.7 307.5,551.5 324.7,546.1 341.6,528.3 358.8,522.4 375.7,522.1 392.9,516.2 409.8,516.3 426.8,522.1 443.9,522.1 460.9,522.4 478.0,516.3 495.0,522.4 512.1,516.3 529.1,516.2 546.0,516.2"/>
+<polyline fill="none" stroke="#2563eb" stroke-width="2" points="86.2,592.8 103.3,587.1 120.3,586.9 137.2,586.7 154.4,586.8 171.3,592.6 188.3,586.7 205.4,587.1 222.6,592.7 239.5,586.9 256.6,581.1 273.8,587.0 290.7,586.8 307.7,592.6 324.8,592.9 341.8,586.7 358.9,586.9 376.1,581.2 393.0,598.5 410.0,586.9 427.1,587.1 444.3,563.7 461.4,592.8 478.4,586.9 495.3,592.6 512.4,586.9 529.4,592.7 546.5,569.3"/>
+<rect x="580.0" y="450.0" width="528.0" height="200.0" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="634.0" y="498.0" width="458.0" height="118.0" fill="#ffffff" stroke="#e2e8f0" stroke-width="0.8"/>
+<text x="594.0" y="470.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="12.2" font-weight="700" fill="#0f172a">Per-Second RKNN NPU P99 Latency (ms)</text>
+<text x="1094.0" y="470.0" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10" fill="#64748b">ms</text>
+<line x1="594.0" y1="481.5" x2="606.0" y2="481.5" stroke="#0d9488" stroke-width="2.2"/>
+<text x="610.0" y="485.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.0" fill="#475569">zc_io_mem=1</text>
+<line x1="690.0" y1="481.5" x2="702.0" y2="481.5" stroke="#dc2626" stroke-width="2.2"/>
+<text x="706.0" y="485.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.0" fill="#475569">zc_io_mem=0</text>
+<line x1="634.0" y1="609.4" x2="1092.0" y2="609.4" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="627.0" y="612.9" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">25</text>
+<line x1="634.0" y1="576.7" x2="1092.0" y2="576.7" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="627.0" y="580.2" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">30</text>
+<line x1="634.0" y1="543.9" x2="1092.0" y2="543.9" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="627.0" y="547.4" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">35</text>
+<line x1="634.0" y1="511.1" x2="1092.0" y2="511.1" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="627.0" y="514.6" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#64748b">40</text>
+<line x1="634.0" y1="616.0" x2="1092.0" y2="616.0" stroke="#94a3b8" stroke-width="1.1"/>
+<line x1="634.0" y1="498.0" x2="634.0" y2="616.0" stroke="#94a3b8" stroke-width="1.1"/>
+<line x1="634.0" y1="616.0" x2="634.0" y2="620.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="634.0" y="631.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">3s</text>
+<line x1="794.3" y1="616.0" x2="794.3" y2="620.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="794.3" y="631.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">9s</text>
+<line x1="954.6" y1="616.0" x2="954.6" y2="620.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="954.6" y="631.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">15s</text>
+<line x1="1092.0" y1="616.0" x2="1092.0" y2="620.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="1092.0" y="631.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">20s</text>
+<text x="863.0" y="645.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.5" fill="#475569">Steady-State Elapsed Time (s)</text>
+<polyline fill="none" stroke="#dc2626" stroke-width="2" points="634.3,506.3 661.5,529.4 688.4,541.9 715.6,541.9 742.6,542.3 769.8,542.7 796.7,557.0 823.9,547.8 851.1,547.8 878.1,563.2 905.0,561.3 932.0,561.3 959.2,561.3 986.4,549.7 1013.3,549.7 1040.5,549.7 1067.5,553.7 1094.4,565.3"/>
+<polyline fill="none" stroke="#0d9488" stroke-width="2" points="634.3,572.9 661.2,577.3 688.4,584.0 715.4,584.0 742.6,584.0 769.5,584.0 796.5,584.0 823.4,586.3 850.6,579.4 877.5,574.1 904.8,579.3 931.7,579.4 958.9,582.1 985.9,583.6 1012.8,583.6 1039.7,583.3 1066.9,583.6 1093.9,581.2"/>
+<line x1="32" y1="666" x2="1108" y2="666" stroke="#e2e8f0" stroke-width="1"/>
+<text x="32" y="685" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="9.8" fill="#64748b">Sources: stage5_perf/{ab_zerocopy_v2,ab_cpucopy_v2,npu_before_zc0,npu_after_zc1}.csv · FP16 &amp; Linux perf unavailable</text>
+<text x="1108" y="685" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">bench/generate_charts.py</text>
+</svg>

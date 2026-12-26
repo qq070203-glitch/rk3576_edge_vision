@@ -10,6 +10,8 @@
 
 ## 一、 第 1 组：同流水线零拷贝 A/B 与 RGA→RKNN 优化前后对比
 
+![Stage 5 Zero-Copy A/B and RKNN io_mem Fix](assets/stage5_zerocopy_ab_and_rknn.svg)
+
 ### 1.1 测试环境
 - **平台**：FriendlyElec NanoPi M5（RK3576，`aarch64`），Linux `6.1.141`，GCC `13.3.0`，**Release（`-O3`）构建**，全硬件开关开启
 - **输入源**：真实摄像头 `/dev/video-camera0`（`1920×1080` NV12 MPLANE，`30 FPS`，`4000 kbps CBR`，`GOP 30`，H.264）
@@ -61,6 +63,8 @@
 - **12 小时联合长稳同步曲线**：随 Step 5.5 12h 拷机同步采集 `--av-sync-csv` 归档。
 
 ### 2.2 UDP 弱网 Jitter Buffer（链路/缓冲模拟口径，增补 `active_stream_only` 剔除流尾排空静音）
+
+![Stage 5 Audio UDP Jitter Buffer](assets/stage5_audio_jitter_buffer.svg)
 - 规格：`16 kHz / S16_LE / 1ch / 20 ms`，`600` 帧（`12.0 s`），固定种子 `20261224`。**宿主机与 RK3576 ARM64 Release CSV 比特级一致**（`bench_logs/stage5_audio/01_board_audio_jb_active.csv`）。
 - **活跃期口径定义**：严格统计 `[first_real_pkt, last_real_pkt]` 区间，剥离初始化预缓冲与发送结束后的 16 帧排空静音，同时保留原全窗口 `stall_rate_pct` 供透明对照。
 
