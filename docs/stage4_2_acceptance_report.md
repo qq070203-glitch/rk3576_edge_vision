@@ -1,6 +1,6 @@
 # 阶段四 · Step 4.2 验收报告：Clock Drift 音画同步补偿（长时误差 < 40 ms）
 
-> **仓库**：`rk3576_edge_vision`（分支 `feat/stage4-2-clock-drift-avsync`，基线 `feat/stage4-1-alsa-audio@40fc8a4`）
+> **仓库**：`rk3576_edge_vision`（分支 `feat/stage4-2-clock-drift-avsync`，基线 `feat/stage4-1-alsa-audio@4ea6215`）
 > **ABI 合规**：`include/ipc_schema.h` 零改动（只读对照 `rk3576_ipc_ota` ABI v2.0，完全一致）。
 > **边界合规**：未触碰 3A 音效算法（AEC/ANS/AGC）与 ASoC 驱动；未手写 TS/fMP4 Muxer（全程使用隔离系统 `FFmpeg libavcodec/libavformat`）；未加回 `RTCP ABR` / 双码流；未提前改动 Step 4.3 的 UDP 弱网 `Jitter Buffer`；未包含任何内网 IP、SSH 别名、密钥或凭据。
 

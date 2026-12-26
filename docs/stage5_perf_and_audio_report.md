@@ -1,7 +1,7 @@
 # 阶段五 · 第 1、2 组验收报告：零拷贝 A/B、RGA→RKNN 零拷贝优化与音频同步/抗抖动汇总
 
 > **日期**：2026-12-25  
-> **仓库与分支**：`rk3576_edge_vision` 分支 `feat/stage5-acceptance`（基线 `main@665593a`）  
+> **仓库与分支**：`rk3576_edge_vision` 分支 `feat/stage5-acceptance`（基线 `main@44b687c`）  
 > **ABI 守恒**：`include/ipc_schema.h` **零修改**（ABI v2.0）  
 > **原始证据目录**：`bench_logs/stage5_perf/`、`bench_logs/stage5_audio/`（以及阶段四 `stage4_2_acceptance/`、`stage4_3_acceptance/`，`.gitignore` 已排除）  
 > **安全边界**：不含任何内网 IP、SSH 别名、密钥或凭据。

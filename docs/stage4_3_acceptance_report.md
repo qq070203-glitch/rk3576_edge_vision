@@ -1,6 +1,6 @@
 # 阶段四 · Step 4.3 验收报告：音频弱网 UDP Jitter Buffer 与丢包/乱序压测
 
-> **仓库**：`rk3576_edge_vision`（分支 `feat/stage4-3-audio-udp-jitter-buffer`，基线 `feat/stage4-2-clock-drift-avsync@eddeb3c`）
+> **仓库**：`rk3576_edge_vision`（分支 `feat/stage4-3-audio-udp-jitter-buffer`，基线 `feat/stage4-2-clock-drift-avsync@378ad1c`）
 > **ABI 合规**：`include/ipc_schema.h` **零改动**（只读对照 `rk3576_ipc_ota`：`audio_udp_jitter_ms` offset 248 / `audio_udp_loss_pct` offset 252 完全一致）。
 > **边界合规**：
 > - 未手写 RTP/RTSP 协议栈，未触碰 3A 音效算法（AEC/ANS/AGC）或 ASoC 驱动，未加回 `RTCP ABR` / 双码流。

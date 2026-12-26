@@ -1,6 +1,6 @@
 # 阶段四 · Step 4.1 验收报告：ALSA 按名称动态匹配采音 + XRUN / 热插拔自愈
 
-> **仓库**：`rk3576_edge_vision`（分支 `feat/stage4-1-alsa-audio`，基线 `main@9359392`）
+> **仓库**：`rk3576_edge_vision`（分支 `feat/stage4-1-alsa-audio`，基线 `main@c5c33d7`；注：原脱敏提交 `9359392` 已在公开前历史清理中折叠进阶段一报告）
 > **ABI 合规**：`include/ipc_schema.h` 零改动（只读对照 `rk3576_ipc_ota` ABI v2.0）。
 > **边界合规**：未触碰 3A 音效算法（AEC/ANS/AGC）与 ASoC 驱动；未提前实现 Step 4.2（Clock Drift 重采样）或 Step 4.3（UDP Jitter Buffer）；未包含任何内网 IP、SSH 别名、密钥或凭据。
 

@@ -1,7 +1,7 @@
 # 阶段五 · 第 5 组验收报告：混沌灾难注入与 20 次真机物理拔电汇总
 
 > **日期**：2026-12-26  
-> **仓库与分支**：`rk3576_edge_vision` 分支 `feat/stage5-acceptance`（基线 `1c850d0`）+ 联动 `rk3576_ipc_ota`（`feat/stage5-shm-bench@8830667`）  
+> **仓库与分支**：`rk3576_edge_vision` 分支 `feat/stage5-acceptance`（基线 `abd572c`）+ 联动 `rk3576_ipc_ota`（`feat/stage5-shm-bench@8830667`）  
 > **ABI 守恒**：`include/ipc_schema.h` **零修改**（ABI v2.0）  
 > **原始证据目录**：`bench_logs/stage5_powercut/`（`powercut_ledger.csv`、各轮日志、`ota/state/`、`ota/incidents/`，`.gitignore` 已排除）  
 > **安全边界**：全部 OTA 拔电严格限定于隔离目录 `bench_logs/stage5_powercut/ota/`（未触碰 U-Boot / Kernel / Rootfs / `/dev/watchdog`）；文档不含任何内网 IP、SSH 别名、密钥或凭据。
@@ -63,4 +63,4 @@
   - 第 4 组：[stage5_soak12h_report.md](stage5_soak12h_report.md)
   - 第 5 组：本报告（`docs/stage5_chaos_powercut_report.md`）
 
-> **边界与待办**：双仓库阶段五分支（`rk3576_ipc_ota@feat/stage5-shm-bench`、`rk3576_edge_vision@feat/stage5-acceptance`）均待项目负责人 Approve 后合入各自 `main`，并同步更新顶层进度看板；阶段五已明确记录的缺口（无 FP16 模型、内核 `6.1.141` 无匹配 `perf`、静置镜头无动态多目标 ROI 码率曲线、手写单测框架未迁 GoogleTest 与 `test_core.cpp` `assert(副作用)`）保持诚实未勾/注明。
+> **合入与边界说明**：双仓库阶段五分支（`rk3576_ipc_ota@feat/stage5-shm-bench`、`rk3576_edge_vision@feat/stage5-acceptance`）均已合入各自 `main` 并同步更新双仓库 `README.md`；阶段五已明确记录的缺口（无 FP16 模型、内核 `6.1.141` 无匹配 `perf`、静置镜头无动态多目标 ROI 码率曲线、手写单测框架未迁 GoogleTest 与 `test_core.cpp` `assert(副作用)`）保持诚实未勾/注明。

@@ -11,7 +11,7 @@
 
 | 项目 | 证据文件 / 内容 | 状态 |
 | :--- | :--- | :---: |
-| 阶段二提交链 | `rk3576_edge_vision`：`50120d7`（Step 2.1 双核 RKNN）、`8a01fda`（Step 2.2 ByteTrack + 动态 ROI）、`e179a05`（Step 2.3 FFmpeg 冲突隔离 + 双 `fsync` 预录） | ✅ |
+| 阶段二提交链 | `rk3576_edge_vision`：`e45d0d2`（Step 2.1 双核 RKNN）、`ebd3ac5`（Step 2.2 ByteTrack + 动态 ROI）、`72360b5`（Step 2.3 FFmpeg 冲突隔离 + 双 `fsync` 预录） | ✅ |
 | 板端干净构建 + `ldd` 隔离 + 单测 | `bench_logs/stage2_acceptance/01_board_clean_build_and_ldd.log`（ARM64 GCC 13.3.0，`-Wall -Wextra -Werror` 零告警，`DT_RPATH` 隔离 `/usr/lib/aarch64-linux-gnu`，单测 **14/14 PASS**） | ✅ |
 | 宿主机全套 Sanitizer 与单测 | `bench_logs/stage2_acceptance/02_host_sanitizers.log`（`ENABLE_FFMPEG=OFF`、`ENABLE_FFMPEG=ON`、`ASan+UBSan+LSan`、`TSan` 四组均 **14/14 PASS**） | ✅ |
 | 20s 真机全开启动日志 | `bench_logs/stage2_acceptance/03_stage2_live_daemon.log`（V4L2 + MPP + 双核 RKNN + ByteTrack + RoiController + ZLMediaKit + FFmpeg fMP4） | ✅ |
@@ -59,4 +59,4 @@
 | 2. 资源泄漏 | 20s 实测 `dqbuf=599 / qbuf=607 / inflight=0`，`open_fds` 录制前后 `74→75→74` 闭环，`VmRSS` 后半段恒定 `73784 kB`，ASan/LSan 零泄漏。 | 无阻塞项 | 仍需在收尾阶段完成 12–24h 长时拷机曲线验证。 |
 | 3. 热路径性能 | 原始板端日志出现 `[rknn] WARN: core 0/1 rknn_set_io_mem failed (ret=-4); using rknn_inputs_set fallback`（`zc_io_mem=0`），说明 NPU 旁路预处理走 RGA→CPU 缓冲→`rknn_inputs_set`（640×640×3 = 1.2 MB/帧，位于异步 NPU 线程，不阻塞视频主路 V4L2→MPP DMA-BUF 零拷贝）。 | 中 × 高 | 须如实标注为非阻塞旁路回退，不构成主路热路径 `memcpy` 红线违例；后续可排查 `rknn_create_mem_from_fd` 传入 `in_attr.fmt/size` 消除 `-4` 告警以进一步降 CPU。 |
 | 4. 异常恢复 | 无目标/超时（500ms）即时 `explicit_clear`；FFmpeg 写盘失败累加 `mux_err_cnt`、fsync 失败累加 `fsync_err_cnt`；单次真实拔电已验证通过。**局限**：真机静态摄像头场景 `tracker_active_tracks=0`，动态多目标持续移动下的真实 VEPU510 非空 ROI 码率倾斜曲线尚未录屏对比；20 次连续拔电尚未执行。 | 中 × 高 | 均记录为明确未完成项，归入收尾量化与混沌压测清单，不隐瞒。 |
-| 5. 规范与安全一致性 | 1) 阶段一历史归档文件（`docs/stage1_acceptance_report.md`、`bench_logs/stage1_acceptance/03_*.log`、`05_*.log`）含私有网段内网 IP；阶段二新增代码与文档均已脱敏零敏感信息。2) `third_party/ByteTrack-cpp` 保留 MIT `LICENSE` 署名。3) `rk3576_sp (1).md` 看板尚未勾选阶段二（待负责人 Approve 后同步）。 | 中 × 高 | 公开推仓前必须对阶段一旧日志/报告执行脱敏清理（`AGENTS.md` 第 11 节）。 |
+| 5. 规范与安全一致性 | 1) 阶段一历史归档文件（`docs/stage1_acceptance_report.md`、`bench_logs/stage1_acceptance/03_*.log`、`05_*.log`）含私有网段内网 IP；阶段二新增代码与文档均已脱敏零敏感信息。2) `third_party/ByteTrack-cpp` 保留 MIT `LICENSE` 署名。3) 看板同步状态记录于验收时点。 | 中 × 高 | **后续已闭环**：`docs/stage1_acceptance_report.md` 已脱敏并完成公开前 git 历史清理（原 `9359392` 已折叠），`bench_logs/` 已由 `.gitignore` 排除，双仓库 README 与阶段看板已同步。 |

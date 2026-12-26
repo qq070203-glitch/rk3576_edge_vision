@@ -1,7 +1,7 @@
 # 阶段五 · 第 4 组验收报告：12 小时真机联合长稳拷机与内存/FD 曲线
 
 > **日期**：2026-12-25 ~ 2026-12-26（UTC `2026-12-25T11:58:48Z` → `2026-12-25T23:58:54Z`，本地 `19:58:48` → `07:58:54 +08:00`）  
-> **仓库与分支**：`rk3576_edge_vision` 分支 `feat/stage5-acceptance`（基线 `b700e8c`）+ 联动 `rk3576_ipc_ota`（`feat/stage5-shm-bench@8830667`）  
+> **仓库与分支**：`rk3576_edge_vision` 分支 `feat/stage5-acceptance`（基线 `037ccdf`）+ 联动 `rk3576_ipc_ota`（`feat/stage5-shm-bench@8830667`）  
 > **ABI 守恒**：`include/ipc_schema.h` **零修改**（ABI v2.0 `0x00020000U`）  
 > **原始证据目录**：`bench_logs/stage5_soak12h/`（`soak_meta.log`、`soak_stderr.log`、`soak_stdout.log`、`soak_daemon_metrics.csv` 42,891 行、`soak_av_sync.csv` 42,422 行、`soak_sys.csv` 2,850 行、`rtsp_check.log` 24/24，`.gitignore` 已排除）  
 > **安全边界**：不含任何内网 IP、SSH 别名、密钥或凭据。
@@ -74,4 +74,4 @@
 ## 五、 工程质量口径补充说明与待收尾项
 
 - **单测与 Sanitizer 口径**：阶段一～四累计宿主机 `ASan/UBSan/TSan` 零报错（`rk3576_edge_vision` `19/19 PASS`、`rk3576_ipc_ota` `18/18 PASS`）。需诚实注明当前双仓库采用轻量自研 C/C++ 单测入口（`test_core.cpp` / `test_ipc_ota.c`），尚未迁移至 `GoogleTest`；且 `test_core.cpp` 含 36 处 `assert(副作用)`，须以 `Debug` 模式构建运行。
-- **阶段五最后剩余项（第 5 组）**：等待负责人醒来后手动配合完成 **录像与 OTA 20 次物理拔电混沌压测**，并汇总第 5 组报告、经负责人 Approve 后合入 `feat/stage5-shm-bench` 与 `feat/stage5-acceptance` 至各自 `main`，同步更新顶层进度看板。
+- **阶段五收尾状态（已闭环）**：第 5 组 **录像与 OTA 20 次真机物理拔电混沌压测** 已完成验收（见 [stage5_chaos_powercut_report.md](stage5_chaos_powercut_report.md)），双仓库阶段五分支均已合入各自 `main` 并同步更新双仓库 `README.md`。
