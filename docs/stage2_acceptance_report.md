@@ -28,7 +28,7 @@
 ./build/edge_vision --config config/stage1_acceptance.conf \
   --enable-npu --enable-roi --enable-prerecord \
   --record-format fmp4 --record-dir /tmp/s2_rec_csv \
-  --rknn-model /home/pi/models/yolov8n-rk3576-i8/yolov8n.rknn \
+  --rknn-model models/yolov8n.rknn \
   --shm /rk3576_s2_csv --trigger-alarm-sec 6 --duration 20
 ```
 

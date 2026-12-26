@@ -48,10 +48,21 @@
 | `E2E P50 / P99`（ms） | `31.69 / 34.11` | `31.89 / 35.78` | 持平（板端 NPU 异步解耦不堵主路） |
 | `-4` 回退告警 | 双核各 1 条 WARN | **0 条告警** | 彻底消除 |
 
-### 1.4 诚实缺口说明（未达成项不虚报）
-- **`FP16` vs `INT8` 推理对比**：板端 `~/models/` 仅预置 INT8 量化模型（`yolov8n-rk3576-i8/yolov8n.rknn`），无 `FP16` `.rknn` 或源 `.onnx` 文件，本阶段**未实测 FP16**。
+### 1.4 移动目标 45 s 动态 ROI 实测（v1.0.1 真机补测，2026-12-26）
+
+![v1.0.1 Dynamic ROI and tc netem](assets/v101_dynamic_roi_and_netem.svg)
+
+在真实摄像头移动目标场景下运行 `45 s` 全模块联调（`--enable-npu --enable-roi --enable-prerecord`，`1080p@30 H.264 4 Mbps CBR`，原始证据 `bench_logs/v101_dynamic_roi/`）：
+- **全流程吞吐与负载均衡**：编码 `1,344` 帧（`mpp_zc=1, mpp_cp_frm=0`，`54` I 帧均值 `93.2 KB` / `1,290` P 帧均值 `16.2 KB`，总码流 `26.55 MB`），双核 RKNN 推理 `1,348` 次（**`c0=674 / c1=674`** 精确 50/50 均衡，`rknn_in_fps=29.85 FPS`、`rknn_p99_ms=28.08 ms`、`rknn_drop_cnt=0`、`rknn_err=0`）。
+- **动态 ROI 更新与死区节流**：全程 `53` 个 25 帧心跳窗口中 `51/53` 存在活跃跟踪目标，累计 **`roi_updates_total=234`**、**`roi_throttled_total=1,110`（82.6% 冗余更新抑制）**、**`roi_apply_err_cnt=0`**。
+  - **目标静止段（`15–21 s`）**：均值 `0.38 upd / 25 帧`（约 `0.45 Hz`，**98.5% 死区抑制**），窗口均码率 `4,569.3 kbps`。
+  - **目标持续移动段（`22–44 s`）**：均值 `6.15 upd / 25 帧`（约 `7.4 Hz` 实时跟踪刷新），窗口均码率 `4,782.2 kbps`（峰值 `5,920.3 kbps`）。
+  - **目标离场收尾**：终态 `tracker_active_tracks=0` 自动平滑退出 ROI。
+- **同步与预录联跑**：`av_off_ms=0.06 ms`（最大偏差 `1.53 ms`）、`drift_ppm=-17.27`、`xrun=0`；触发报警自动原子落盘 `alarm_0001_000.mp4`（`6.02 MB`，`finalize_ms=133 ms`，`fsync_ok=1/1`，`rec_splice_ms=0.00 ms`）。
+
+### 1.5 诚实缺口说明（未达成项不虚报）
+- **`FP16` vs `INT8` 推理对比**：板端仅预置 INT8 量化模型（`yolov8n.rknn`），无 `FP16` `.rknn` 或源 `.onnx` 文件，本阶段**未实测 FP16**。
 - **`Linux perf` 火焰图**：板端内核为 `6.1.141`，未预装 `perf`，apt 源仅提供 `linux-tools-6.8.0`，版本不匹配，本阶段**未采集 `perf` 火焰图**；上述优化前后对比采用 `CLOCK_MONOTONIC` 节点打点 + `/proc/<pid>/stat` 口径量化。
-- **动态多目标非空 ROI 码率倾斜曲线**：静置机位下 `tracker_active_tracks=0`，动态多目标连续移动场景码率对比仍待现场造景补测。
 
 ---
 
@@ -79,4 +90,18 @@
 | `burst_jitter_20_to_60ms` | `fixed_2f` | 71 | 107 | 21.69% | 121 | 1.66% | `8 (1.34%)` | `0.000 ms` | `40.0 ms` | 2 |
 | `burst_jitter_20_to_60ms` | `adaptive` | 164 | 3 | **5.56%** | **25** | 1.47% | **`0 (0.00%)`** | `0.000 ms` | `162.4 ms` | 8 |
 
-- 全场景 `pts_regressions=0`、`pcm_buffer_reallocs=0`；**严格声明本表为链路/缓冲模拟口径，非公网端到端测试**。
+- 全场景 `pts_regressions=0`、`pcm_buffer_reallocs=0`；**严格声明本表为链路/缓冲模拟口径（`link_buffer_sim`），非公网端到端测试**。
+
+### 2.3 真实内核 `tc netem` UDP 回环 Jitter Buffer 实测（`kernel_tc_netem_udp_lo`，2026-12-26）
+- 为与上表纯用户态模拟口径严格区分，v1.0.1 在 `bench_audio_jb` 中增加 `--udp-netem` 模式：在 RK3576（Linux `6.1.141`）`lo` 网卡挂载真实内核 `tc qdisc netem`，以 20 ms 节拍经真实 POSIX UDP socket 收发 `652 B` 数据报（每场景 `400` 帧 / `8.0 s`），将同一份内核实收轨迹同时送入 `fixed_2f`（固定 40 ms）与 `adaptive`（动态 40–240 ms）做配对 A/B（原始证据 `bench_logs/v101_netem_jb/v101_netem_jb.csv`）：
+
+| 内核 `tc netem` 场景 | 实收 UDP 包 | 模式 | 乱序重排 | 迟到丢弃 (`late`) | PLC 补偿帧 | 活跃期静音卡顿 | 实测抖动 (ms) | 平均缓冲延迟 (ms) | 终态水位 |
+| :--- | :---: | :---: | ---: | ---: | ---: | :---: | ---: | ---: | ---: |
+| `netem_clean_lo`（无损伤） | 400/400 | `fixed_2f` / `adaptive` | 0 / 0 | 0 / 0 | 3 / 3 | `0 / 0 (0.00%)` | 0.01 | 40.0 / 44.8 | 2 / 2 |
+| `delay 20ms 10ms` (normal) | 400/400 | `fixed_2f` / `adaptive` | 32 / 32 | 0 / 0 | 3 / 3 | `0 / 0 (0.00%)` | 11.94 | 40.0 / 74.3 | 2 / 4 |
+| `delay 25ms 15ms loss 5%` | 380/400 | `fixed_2f` / `adaptive` | 70 / 70 | 1 / 1 | 23 / 23 | `0 / 0 (0.00%)` | 22.88 | 40.0 / 94.5 | 2 / 5 |
+| `delay 30ms 20ms loss 5% reorder 10%` | 379/400 | `fixed_2f` / `adaptive` | 46 / 46 | 0 / 0 | 23 / 24 | `0 / 0 (0.00%)` | 17.37 | 40.0 / 83.8 | 2 / 4 |
+| **`delay 60ms 45ms loss 5%`** | 383/400 | `fixed_2f` | 111 | 78 | 97 | `0 (0.00%)` | 46.92 | 40.0 | 2 |
+| **`delay 60ms 45ms loss 5%`** | 383/400 | **`adaptive`** | **145** | **40 (-48.7%)** | **60 (-38.1%)** | **`0 (0.00%)`** | 53.97 | 176.6 | **11** |
+
+- 全场景 `out_pts_jitter_ms=0.000 ms`、`pts_regressions=0`、`pcm_buffer_reallocs=0`。在重度内核抖动（`60±45 ms + 5% loss`）下，`adaptive` 将迟到丢弃降低 **48.7%**、PLC 帧减少 **38.1%**，验证了在真实内核协议栈抖动/丢包下的有效性。

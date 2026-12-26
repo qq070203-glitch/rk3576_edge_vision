@@ -1017,6 +1017,119 @@ def chart_stage5_chaos_powercut() -> Path:
     return save_svg("stage5_chaos_powercut.svg", out)
 
 
+def chart_v101_dynamic_roi_and_netem() -> Path | None:
+    import re
+    roi_log = LOGS / "v101_dynamic_roi" / "roi_on_shm_logs.txt"
+    roi_frm = LOGS / "v101_dynamic_roi" / "roi_on_frames.csv"
+    netem_csv = LOGS / "v101_netem_jb" / "v101_netem_jb.csv"
+    if not (roi_log.is_file() and roi_frm.is_file() and netem_csv.is_file()):
+        return None
+
+    hbs = []
+    with roi_log.open("r", encoding="utf-8") as f:
+        for line in f:
+            m = re.search(
+                r"ts=(\d+) ns \| hb seq=(\d+) tracks=(\d+) roi=(\d+) roi_upd=(\d+) roi_thr=(\d+)",
+                line,
+            )
+            if m:
+                hbs.append({
+                    "ts": int(m.group(1)),
+                    "seq": int(m.group(2)),
+                    "tracks": int(m.group(3)),
+                    "roi": int(m.group(4)),
+                    "upd": int(m.group(5)),
+                    "thr": int(m.group(6)),
+                })
+    frames = []
+    with roi_frm.open("r", encoding="utf-8") as f:
+        for row in csv.reader(f):
+            if len(row) >= 2 and row[0].isdigit():
+                frames.append(int(row[0]))
+
+    t0 = hbs[0]["ts"]
+    ts_s, d_upds, kbps_list = [], [], []
+    for idx, hb in enumerate(hbs):
+        sec = (hb["ts"] - t0) / 1e9
+        s_end = min(len(frames), hb["seq"])
+        s_start = max(0, s_end - 25)
+        w_bytes = sum(frames[s_start:s_end])
+        dt = (hb["ts"] - hbs[idx - 1]["ts"]) / 1e9 if idx > 0 else 0.833
+        kbps = (w_bytes * 8.0 / 1000.0) / dt if dt > 0 else 0.0
+        du = hb["upd"] - (hbs[idx - 1]["upd"] if idx > 0 else 0)
+        ts_s.append(sec)
+        d_upds.append(du)
+        kbps_list.append(kbps / 1000.0)  # Mbps
+
+    netem_rows = read_csv("v101_netem_jb/v101_netem_jb.csv")
+    heavy_fix = next(r for r in netem_rows if r["scenario"] == "netem_heavy_delay60_jit45_loss5" and r["mode"] == "fixed_2f")
+    heavy_adp = next(r for r in netem_rows if r["scenario"] == "netem_heavy_delay60_jit45_loss5" and r["mode"] == "adaptive")
+
+    w, h = 1120, 430
+    out = svg_header(
+        w, h,
+        "v1.0.1 · RK3576 Dynamic ROI (45 s Live Motion) & Real-Kernel tc netem UDP Jitter Buffer",
+        "Left: ByteTrack + MPP dynamic ROI (234 updates, 82.6% deadband throttle, 0 err) · Right: Linux 6.1.141 sch_netem UDP loopback",
+        "RK3576 Real-Board",
+    )
+
+    pw, ph = (w - 64 - 16) / 2, 265
+    # Left panel: 45s dynamic ROI updates per 25-frame window + instantaneous bitrate (Mbps)
+    xt = [(s / 45.0, f"{s}s") for s in (0, 10, 20, 30, 40, 45)]
+    mx_l, my_l = draw_panel_frame(
+        out, 32, 92, pw, ph, "45 s Live Motion: ROI Updates / 25f & Bitrate (Mbps)", "upd / Mbps",
+        xt, 0.0, 10.0, [0, 2, 4, 6, 8, 10], lambda v: fmt_num(v, 0),
+        x_label="Static 15–21 s: 0.38 upd/25f (98.5% deadband) · Motion 22–44 s: 6.15 upd/25f",
+        legend=[("ROI upd/25f", C_BLUE, "line"), ("Bitrate (Mbps)", C_ORANGE, "dash")]
+    )
+    # Highlight static vs motion bands
+    x15, x21, x44 = mx_l(15.0, 0, 45), mx_l(21.0, 0, 45), mx_l(44.0, 0, 45)
+    y_top, y_bot = my_l(10.0), my_l(0.0)
+    out.append(f'<rect x="{x15:.1f}" y="{y_top:.1f}" width="{x21-x15:.1f}" height="{y_bot-y_top:.1f}" fill="{C_TEAL}" fill-opacity="0.08"/>')
+    out.append(f'<text x="{(x15+x21)/2:.1f}" y="{y_top+14:.1f}" text-anchor="middle" font-family="{FONT}" font-size="8.5" font-weight="600" fill="{C_TEAL}">Static</text>')
+    out.append(f'<rect x="{mx_l(22.0,0,45):.1f}" y="{y_top:.1f}" width="{x44-mx_l(22.0,0,45):.1f}" height="{y_bot-y_top:.1f}" fill="{C_BLUE}" fill-opacity="0.05"/>')
+    out.append(f'<text x="{(mx_l(22.0,0,45)+x44)/2:.1f}" y="{y_top+14:.1f}" text-anchor="middle" font-family="{FONT}" font-size="8.5" font-weight="600" fill="{C_BLUE}">Active Motion Tracking</text>')
+
+    xs_l = [mx_l(t, 0, 45) for t in ts_s]
+    out.append(f'<polyline fill="none" stroke="{C_ORANGE}" stroke-width="1.8" stroke-dasharray="4,2.5" points="{polyline_points(xs_l, [my_l(min(10.0, b)) for b in kbps_list])}"/>')
+    out.append(f'<polyline fill="none" stroke="{C_BLUE}" stroke-width="2.4" points="{polyline_points(xs_l, [my_l(min(10.0, float(u))) for u in d_upds])}"/>')
+
+    # Right panel: Real-kernel tc netem (60ms +/- 45ms, 5% loss) fixed_2f vs adaptive
+    rx = 32 + pw + 16
+    mx_r, my_r = draw_panel_frame(
+        out, rx, 92, pw, ph, "Real-Kernel tc netem (60±45 ms, 5% Loss): Fixed vs Adaptive", "frames",
+        [], 0.0, 160.0, [0, 40, 80, 120, 160], lambda v: fmt_num(v, 0),
+        x_label="scope=kernel_tc_netem_udp_lo · 383/400 UDP rx · active_sil=0 (0.00%) · pts_reg=0",
+        legend=[("fixed_2f (40 ms)", C_SLATE, "box"), ("adaptive (40–240 ms)", C_TEAL, "box")]
+    )
+    metrics = [
+        ("Reordered (OK)", int(heavy_fix["reordered"]), int(heavy_adp["reordered"]), "+30.6%"),
+        ("Late Drops", int(heavy_fix["late"]), int(heavy_adp["late"]), "-48.7%"),
+        ("PLC Frames", int(heavy_fix["plc_frames"]), int(heavy_adp["plc_frames"]), "-38.1%"),
+        ("Active Silence", int(heavy_fix["active_silence_frames"]), int(heavy_adp["active_silence_frames"]), "0.00%"),
+    ]
+    rl, rr = rx + 56, rx + pw - 16
+    gw = (rr - rl) / len(metrics)
+    bw = gw * 0.30
+    for i, (lbl, vf, va, delta) in enumerate(metrics):
+        cx = rl + (i + 0.5) * gw
+        y0 = my_r(0.0)
+        yf = my_r(float(vf))
+        ya = my_r(float(va))
+        out.append(f'<rect x="{cx-bw-2:.1f}" y="{yf:.1f}" width="{bw:.1f}" height="{max(1.5, y0-yf):.1f}" rx="3" fill="{C_SLATE}" fill-opacity="0.75"/>')
+        out.append(f'<rect x="{cx+2:.1f}" y="{ya:.1f}" width="{bw:.1f}" height="{max(1.5, y0-ya):.1f}" rx="3" fill="{C_TEAL}"/>')
+        out.append(f'<text x="{cx-bw/2-2:.1f}" y="{yf-4:.1f}" text-anchor="middle" font-family="{MONO}" font-size="9" fill="{C_SUB}">{vf}</text>')
+        out.append(f'<text x="{cx+bw/2+2:.1f}" y="{ya-4:.1f}" text-anchor="middle" font-family="{MONO}" font-size="9" font-weight="700" fill="{C_TEAL}">{va}</text>')
+        out.append(f'<text x="{cx:.1f}" y="{min(yf, ya)-18:.1f}" text-anchor="middle" font-family="{MONO}" font-size="8.6" font-weight="700" fill="{C_BLUE}">{esc(delta)}</text>')
+        out.append(f'<text x="{cx:.1f}" y="{y0+16:.1f}" text-anchor="middle" font-family="{FONT}" font-size="9.0" fill="{C_INK}">{esc(lbl)}</text>')
+
+    out.extend(svg_footer(
+        w, h,
+        "Sources: bench_logs/v101_dynamic_roi/ (1,344 enc frames, c0=674/c1=674) & bench_logs/v101_netem_jb/v101_netem_jb.csv"
+    ))
+    return save_svg("v101_dynamic_roi_and_netem.svg", out)
+
+
 def main() -> int:
     if not LOGS.is_dir():
         print(f"ERROR: bench_logs directory not found: {LOGS}", file=sys.stderr)
@@ -1030,6 +1143,9 @@ def main() -> int:
         chart_stage5_soak12h_hourly_summary(),
         chart_stage5_chaos_powercut(),
     ]
+    p_v101 = chart_v101_dynamic_roi_and_netem()
+    if p_v101 is not None:
+        generated.append(p_v101)
     for p in generated:
         print(f"[OK] {p.relative_to(ROOT)} ({p.stat().st_size:,} bytes)")
     return 0

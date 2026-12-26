@@ -59,7 +59,8 @@ sequenceDiagram
 | **`RGA → RKNN io_mem` 修复**（`zc_io_mem=0→1`） | CPU **`48.61%`** · NPU P99 **`29.19 ms`** | 修复 `ret=-4`：CPU **`-8.31 pp`**、`VmRSS -5.54 MB`、`FDs -18` | [stage5_perf](docs/stage5_perf_and_audio_report.md) |
 | **12 小时双进程联合长稳** | **`1,295,965`** 帧（**`29.995 FPS`**），丢帧 **`0.00031%`** | 双核 RKNN `50%/50%`、`H08–H12` `VmRSS` 恒定 `66,516 KB`、`0 hang` | [stage5_soak12h](docs/stage5_soak12h_report.md) |
 | **音画同步与热插拔**（Stage 4） | 12 h `\|av_off_ms\|` max **`2.101 ms`** | 低于 `40 ms` 目标 **19×**；拔麦 `-ENODEV` 静音兜底并自动重连 | [stage4_1](docs/stage4_1_acceptance_report.md) / [stage4_2](docs/stage4_2_acceptance_report.md) |
-| **UDP Jitter Buffer**（链路/缓冲模拟） | 弱网丢包 **`26.99% → 6.71%`**，PLC **`157 → 32`** | 稳态活跃期静音卡顿率 **`0.00%`**，`pts_reg=0` | [stage4_3](docs/stage4_3_acceptance_report.md) |
+| **45 s 移动目标动态 ROI**（v1.0.1 真机） | 动态更新 **`234` 次** · 节流抑制 **`82.6%`** | 静止段 `0.38` vs 移动段 `6.15 upd/25f`，双核 `674/674`、`0` 错误 | [stage5_perf](docs/stage5_perf_and_audio_report.md) |
+| **UDP Jitter Buffer**（模拟 + 内核 `tc netem`） | 模拟丢包 **`26.99% → 6.71%`**；`netem` 迟到 **`-48.7%`** | 真机 `60±45 ms + 5% loss` PLC **`-38.1%`**，活跃期静音 **`0.00%`** | [stage4_3](docs/stage4_3_acceptance_report.md) / [stage5_perf](docs/stage5_perf_and_audio_report.md) |
 | **20/20 真机物理拔电压测** | **`20 / 20 PASS`**（剔除未掉电 `r19`，`r21` 补足） | 基线 `fMP4`/`TS` 全解码 OK；87 次回滚后黑匣子仍 `5 份 / 84 KB` | [stage5_chaos](docs/stage5_chaos_powercut_report.md) |
 
 ---
@@ -71,8 +72,10 @@ sequenceDiagram
 ### 3.1 12 小时双进程联合长稳仪表盘（42,891 / 42,422 / 2,850 采样）
 ![12h Joint Soak Dashboard](docs/assets/stage5_soak12h_dashboard.svg)
 
-### 3.2 同流水线零拷贝 A/B 与 `RGA → RKNN` `io_mem` 修复对比
+### 3.2 同流水线零拷贝 A/B、`RGA → RKNN` 修复与 v1.0.1 动态 ROI / `tc netem` 实测
 ![Stage 5 Zero-Copy A/B and RKNN Fix](docs/assets/stage5_zerocopy_ab_and_rknn.svg)
+
+![v1.0.1 Dynamic ROI and tc netem](docs/assets/v101_dynamic_roi_and_netem.svg)
 
 <details>
 <summary><b>展开查看更多实验图表（5 张）：H01–H12 逐小时矩阵 · 20/20 物理拔电台账 · 热插拔与音画同步 · Jitter Buffer · 阶段一 30m 基线</b></summary>
@@ -113,9 +116,8 @@ sequenceDiagram
 ### 已知限制与待办
 - **缺少 `FP16` vs `INT8` 推理对比**：板端仅预置 INT8 量化模型（`yolov8n.rknn`），无 FP16 模型或源 ONNX。
 - **缺少 `Linux perf` 火焰图**：板端内核 `6.1.141` 无匹配 `linux-tools`，改用 `CLOCK_MONOTONIC` 分段打点与 `/proc/<pid>/stat` 量化。
-- **动态多目标 ROI 码率曲线待补**：静置测试场景 `tracker_active_tracks=0`，后续可在移动目标场景补测码率分布。
 - **单测框架待迁移**：当前使用自研 C++ 单测入口 `src/test_core.cpp`（未迁 `GoogleTest`）；已改为不受 `NDEBUG` 影响的 `CHECK()` 宏并接入 `ctest`，支持 `Debug` 与 `Release` 双模式运行。
-- **Jitter Buffer 口径**：上述图表数据为**链路/缓冲模拟口径**，非真实公网端到端测试。
+- **Jitter Buffer 口径区分**：已完成**链路/缓冲模拟（`link_buffer_sim`）**与 **RK3576 真实内核 `tc netem` UDP 回环（`kernel_tc_netem_udp_lo`）**两套对照验证，暂未做跨运营商公网端到端测试。
 
 ---
 
