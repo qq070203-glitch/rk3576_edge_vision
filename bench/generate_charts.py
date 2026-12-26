@@ -553,8 +553,8 @@ def chart_stage4_hotplug_and_avsync() -> Path:
     )
     out.append(f'<polyline fill="none" stroke="{C_VIOLET}" stroke-width="2.0" points="{polyline_points([mx(t,0,av_tmax) for t in av_t], [my(v) for v in drift])}"/>')
     out.append(f'<line x1="{32+54:.1f}" y1="{my(-30.84):.1f}" x2="{32+pw-16:.1f}" y2="{my(-30.84):.1f}" stroke="{C_TEAL}" stroke-width="1.1" stroke-dasharray="4,3"/>')
-    # Place steady label with white pill backdrop cleanly BELOW the oscillating trace
-    ly_st = my(-30.84) + 18
+    # Place steady label with white pill backdrop cleanly in open lower-right area
+    ly_st = my(-78.0)
     out.append(f'<rect x="{32+pw-132:.1f}" y="{ly_st-10:.1f}" width="112" height="14" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#99f6e4" stroke-width="0.6"/>')
     out.append(f'<text x="{32+pw-76:.1f}" y="{ly_st+0.5:.1f}" text-anchor="middle" font-family="{MONO}" font-size="9.2" font-weight="600" fill="{C_TEAL}">steady -30.8 ppm</text>')
 

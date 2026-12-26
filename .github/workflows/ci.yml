@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-test-sanitizers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake build-essential libeigen3-dev libasound2-dev python3
+
+      - name: Debug clean build & core unit tests
+        run: |
+          cmake -S . -B build_ci_dbg -DCMAKE_BUILD_TYPE=Debug -DENABLE_ALSA=ON
+          cmake --build build_ci_dbg -j$(nproc)
+          ./build_ci_dbg/test_edge_vision_core
+          ./build_ci_dbg/bench_audio_jb > /dev/null
+
+      - name: ASan + UBSan + LSan tests
+        run: |
+          cmake -S . -B build_ci_asan -DCMAKE_BUILD_TYPE=Debug -DENABLE_ALSA=ON \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build_ci_asan -j$(nproc)
+          ASAN_OPTIONS=detect_leaks=1 ./build_ci_asan/test_edge_vision_core
+
+      - name: TSan tests
+        run: |
+          cmake -S . -B build_ci_tsan -DCMAKE_BUILD_TYPE=Debug -DENABLE_ALSA=ON \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
+          cmake --build build_ci_tsan -j$(nproc)
+          setarch $(uname -m) -R ./build_ci_tsan/test_edge_vision_core
+
+      - name: Chart script syntax, SVG XML & hygiene checks
+        run: |
+          python3 -m py_compile bench/generate_charts.py
+          python3 -c "
+          import glob, re, xml.etree.ElementTree as ET
+          from pathlib import Path
+          for p in sorted(glob.glob('docs/assets/*.svg')):
+              ET.fromstring(Path(p).read_text(encoding='utf-8'))
+          "
+          ! git grep -nIE '192\.168\.|10\.[0-9]+\.[0-9]+\.[0-9]+|rk3576-root|ssh rk3576|PRIVATE KEY|ghp_|gho_' -- ':!.github/workflows/ci.yml'
