@@ -60,7 +60,7 @@ sequenceDiagram
 | **12 小时双进程联合长稳** | **`1,295,965`** 帧（**`29.995 FPS`**），丢帧 **`0.00031%`** | 双核 RKNN `50%/50%`、`H08–H12` `VmRSS` 恒定 `66,516 KB`、`0 hang` | [stage5_soak12h](docs/stage5_soak12h_report.md) |
 | **音画同步与热插拔**（Stage 4） | 12 h `\|av_off_ms\|` max **`2.101 ms`** | 低于 `40 ms` 目标 **19×**；拔麦 `-ENODEV` 静音兜底并自动重连 | [stage4_1](docs/stage4_1_acceptance_report.md) / [stage4_2](docs/stage4_2_acceptance_report.md) |
 | **45 s 移动目标动态 ROI**（v1.0.1 真机） | 动态更新 **`234` 次** · 节流抑制 **`82.6%`** | 静止段 `0.38` vs 移动段 `6.15 upd/25f`，双核 `674/674`、`0` 错误 | [stage5_perf](docs/stage5_perf_and_audio_report.md) |
-| **UDP Jitter Buffer**（模拟 + 内核 `tc netem`） | 模拟丢包 **`26.99% → 6.71%`**；`netem` 迟到 **`-48.7%`** | 真机 `60±45 ms + 5% loss` PLC **`-38.1%`**，活跃期静音 **`0.00%`** | [stage4_3](docs/stage4_3_acceptance_report.md) / [stage5_perf](docs/stage5_perf_and_audio_report.md) |
+| **UDP Jitter Buffer**（模拟 + 内核 `tc netem`） | 模拟有效丢帧 **`26.99% → 6.71%`**；`netem` 迟到 **`-48.7%`** | 真机 `60±45 ms + 5% loss` PLC **`-38.1%`**，活跃期静音 **`0.00%`** | [stage4_3](docs/stage4_3_acceptance_report.md) / [stage5_perf](docs/stage5_perf_and_audio_report.md) |
 | **20/20 真机物理拔电压测** | **`20 / 20 PASS`**（剔除未掉电 `r19`，`r21` 补足） | 基线 `fMP4`/`TS` 全解码 OK；87 次回滚后黑匣子仍 `5 份 / 84 KB` | [stage5_chaos](docs/stage5_chaos_powercut_report.md) |
 
 ---
